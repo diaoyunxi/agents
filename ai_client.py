@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import httpx
+from config import public_config
 
 DEFAULT_TIMEOUT = 180
 
@@ -351,8 +352,15 @@ def _resolve_active_provider_model() -> tuple:
 
 
 def fallback_model_candidates(provider: dict, current_model: str) -> list:
-    """返回故障切换候选：从当前模型的「下一个」开始，走完再从头，顺序去重。"""
-    fb = provider.get("fallback_models") or []
+    """返回故障切换候选：从当前模型的「下一个」开始，走完再从头，顺序去重。
+
+    故障切换不再受单个提供商限制，而是从全局已注册的 fallback_models 中选择。
+    切换时遍历所有已激活的提供商，按 fallback_models 顺序选取下一个可用模型。
+    """
+    global_fallback = public_config().get("global_fallback_models", [])
+    active_providers = public_config().get("providers", []) or []
+    active_ids = {p.get("id", "") for p in active_providers}
+    fb = global_fallback or []
     unique = []
     for item in fb:
         mid = str(item or "").strip()

@@ -432,7 +432,7 @@ async def api_classify_models(pid: str, request: Request,
                         m["type"] = classified[mid]
                 if classified and not item.get("fallback_custom"):
                     item["fallback_models"] = ai_client.text_model_ids(
-                        item.get("models") or [], item)
+                        config.public_config().get("global_fallback_models", []), item)
                     item["fallback_initialized"] = True
 
     config.update(_mutate)
@@ -461,7 +461,7 @@ async def api_set_fallback_models(pid: str, request: Request, payload: dict = Bo
     def _mutate(cfg):
         for item in cfg["providers"]:
             if item.get("id") == pid:
-                item["fallback_models"] = ordered
+                cfg["global_fallback_models"] = ordered
                 item["fallback_initialized"] = True
                 item["fallback_custom"] = not bool(payload.get("refill"))
 
@@ -759,7 +759,7 @@ async def api_chat(request: Request, payload: Annotated[dict, Body()]):
     model = str(payload.get("model", "") or "")
     workspace = str(payload.get("workspace", "") or "").strip()
 
-    # 极简模式：提示词 ≤15 字，只暴露终端执行工具，每轮最多 1 次调用，不加载技能
+    # 极简模式：提示词 ≤15 字，只暴露终端执行工具，不加载技能
     mode = "minimal" if str(payload.get("mode", "") or "").strip().lower() == "minimal" else ""
 
     # 技能：前端用 $ 指定时为字符串列表；未指定为 None（交给 skill_selector 自动选择）

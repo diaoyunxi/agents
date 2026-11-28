@@ -43,6 +43,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_retries": 7,  # 429 退避的总尝试次数（含首次），耗尽后触发故障切换
         "use_function_calling": True,
     },
+    "global_fallback_models": [],
     "providers": [],
     "tool_limits": {
         "enabled": True,
