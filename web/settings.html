@@ -54,17 +54,37 @@
   </div>
 
   <div id="panel-model" style="display:none">
-    <div class="card">
-      <h3>获取可用模型</h3>
-      <div class="row">
-        <label><span class="label">选择提供商</span><select id="mProv"></select></label>
-        <label style="flex:0 0 auto;display:flex;align-items:flex-end"><button id="fetchModels">获取模型列表</button></label>
+    <div class="model-grid">
+      <div class="card">
+        <h3>获取可用模型 <button class="ghost" id="classifyModels" style="margin-left:auto">AI 校正分类</button></h3>
+        <div class="row">
+          <label><span class="label">选择提供商</span><select id="mProv"></select></label>
+          <label style="flex:0 0 auto;display:flex;align-items:flex-end"><button id="fetchModels">获取模型列表</button></label>
+        </div>
+        <div class="nav-row" style="margin-top:10px">
+          <label class="check-row"><input type="checkbox" id="classifyForce"> 强制重新识别（忽略本地缓存）</label>
+          <span class="hint">分类结果缓存在 .model_type_cache.json</span>
+        </div>
+        <label><span class="label">默认模型（可搜索）</span><input id="mSearch" placeholder="输入关键字过滤"></label>
+        <div class="option-list" id="mList"><div class="empty">点击「获取模型列表」加载</div></div>
+        <div class="nav-row">
+          <span class="hint" id="mHint"></span>
+          <button class="primary" id="saveModel">设为默认模型</button>
+        </div>
       </div>
-      <label><span class="label">默认模型（可搜索）</span><input id="mSearch" placeholder="输入关键字过滤"></label>
-      <div class="option-list" id="mList"><div class="empty">点击「获取模型列表」加载</div></div>
-      <div class="nav-row">
-        <span class="hint" id="mHint"></span>
-        <button class="primary" id="saveModel">设为默认模型</button>
+      <div class="card">
+        <h3>故障切换模型 <span class="badge blue" id="fbCount">0</span></h3>
+        <div class="hint">429 退避耗尽或非 200 时按顺序切换到下一个模型。这里的增删只影响本列表，不改左侧模型列表和默认模型。</div>
+        <div class="row" style="margin-top:12px">
+          <label><span class="label">添加模型（可输入任意模型 ID）</span><input id="fbNew" list="fbOptions" placeholder="模型 ID"></label>
+          <label style="flex:0 0 auto;display:flex;align-items:flex-end"><button id="fbAdd">添加</button></label>
+        </div>
+        <datalist id="fbOptions"></datalist>
+        <div class="option-list fb-list" id="fbList"><div class="empty">获取模型列表后自动填充全部文本模型</div></div>
+        <div class="nav-row">
+          <button class="ghost" id="fbRefill">重新填充文本模型</button>
+          <span class="hint" id="fbHint">用 ↑ ↓ 调整顺序</span>
+        </div>
       </div>
     </div>
     <div class="card">
@@ -73,6 +93,7 @@
         <label><span class="label">max_tokens</span><input id="pMaxTokens" type="number"></label>
         <label><span class="label">temperature</span><input id="pTemp" type="number" step="0.1"></label>
         <label><span class="label">超时（秒）</span><input id="pTimeout" type="number"></label>
+        <label><span class="label">429 退避次数（含首次）</span><input id="pMaxRetries" type="number" min="1"></label>
       </div>
       <button class="primary" id="saveParams">保存参数</button>
     </div>

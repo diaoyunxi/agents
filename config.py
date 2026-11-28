@@ -40,6 +40,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_tokens": 8192,
         "temperature": 0.7,
         "timeout": 180,
+        "max_retries": 7,  # 429 退避的总尝试次数（含首次），耗尽后触发故障切换
         "use_function_calling": True,
     },
     "providers": [],
@@ -212,22 +213,40 @@ def set_value(path: str, value: Any) -> dict[str, Any]:
     return update(_mutate)
 
 
+class WorkspaceError(Exception):
+    """工作区不存在或路径不合法。"""
+
+
 def resolve_workspace(path: str | Path | None = None) -> Path:
-    """把工作区路径解析为绝对路径；相对路径基于程序目录。"""
+    """把工作区路径解析为绝对路径。
+
+    - 空值 / "."  → 程序目录（BASE_DIR）
+    - "~" / "~/xxx" → 展开用户主目录
+    - 绝对路径 → 直接 resolve
+    - 其它相对路径 → 抛 WorkspaceError（不允许）
+    """
 
     raw = str(path).strip() if path is not None else ""
-    ws = Path(raw or ".")
-    if not ws.is_absolute():
-        ws = (BASE_DIR / ws).resolve()
-    return ws
+    if not raw or raw == ".":
+        return BASE_DIR
+    expanded = Path(raw).expanduser()
+    if not expanded.is_absolute():
+        raise WorkspaceError(
+            f"工作区路径必须为绝对路径或以 ~ 开头，收到相对路径: {raw!r}"
+        )
+    return expanded.resolve()
 
 
 def workspace_dir() -> Path:
-    """返回当前生效的工作区；对话进行中可能被 use_workspace 临时覆盖。"""
+    """返回当前生效的工作区；不存在时抛出 WorkspaceError。
+
+    对话进行中可能被 use_workspace 临时覆盖。
+    """
 
     override = _workspace_override.get()
     ws = override if override is not None else resolve_workspace(get("server.workspace", "."))
-    ws.mkdir(parents=True, exist_ok=True)
+    if not ws.is_dir():
+        raise WorkspaceError(f"工作区目录不存在: {ws}")
     return ws
 
 
@@ -236,6 +255,7 @@ def use_workspace(path: str | Path | None = None) -> Iterator[Path]:
     """在上下文内把工作区切换为 path（空值表示沿用默认工作区）。
 
     仅影响当前请求的任务上下文，多个对话互不干扰。
+    目录不存在时抛出 WorkspaceError。
     """
 
     raw = "" if path is None else str(path).strip()
@@ -243,7 +263,8 @@ def use_workspace(path: str | Path | None = None) -> Iterator[Path]:
         yield workspace_dir()
         return
     resolved = resolve_workspace(raw)
-    resolved.mkdir(parents=True, exist_ok=True)
+    if not resolved.is_dir():
+        raise WorkspaceError(f"工作区目录不存在: {resolved}")
     token = _workspace_override.set(resolved)
     try:
         yield resolved

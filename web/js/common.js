@@ -24,6 +24,18 @@ function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** 安全读取复选框状态：元素不存在时返回 false（避免 null.checked 报错）。 */
+function isChecked(id) {
+  const node = document.getElementById(id);
+  return Boolean(node && node.checked);
+}
+
+/** 安全设置复选框状态：元素不存在时静默跳过。 */
+function setChecked(id, value) {
+  const node = document.getElementById(id);
+  if (node) node.checked = Boolean(value);
+}
+
 function inline(text) {
   let out = escapeHtml(text);
   out = out.replace(/`([^`]+)`/g, '<code>$1</code>');

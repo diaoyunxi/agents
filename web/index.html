@@ -22,9 +22,13 @@
     </label>
     <button class="primary" style="width:100%;padding:10px" id="loginBtn">登录</button>
     <div class="hint" style="text-align:center;margin-top:14px">默认账号 root / root，登录后可在设置页修改</div>
+    <div class="row" style="margin-top:16px;gap:8px">
+      <a class="ghost" style="flex:1;text-align:center;text-decoration:none" href="/settings">去设置</a>
+      <a class="ghost" style="flex:1;text-align:center;text-decoration:none" href="/chat">去对话</a>
+    </div>
   </div>
 
-<div class="card wizard" id="wizardCard" style="display:none">
+  <div class="card wizard" id="wizardCard" style="display:none">
     <div class="wordmark" style="font-size:22px">新手引导<span class="dot">.</span></div>
     <div class="tagline">五步完成 AI 配置，随即开始对话</div>
 
@@ -74,7 +78,7 @@
       <div class="status-line" id="modelInfo">尚未获取</div>
     </div>
 
-<div class="step" data-step="3" style="display:none">
+    <div class="step" data-step="3" style="display:none">
       <div class="step-title">选择默认模型</div>
       <div class="step-desc">勾选一个作为默认模型，对话页可随时切换到其它模型。</div>
       <div class="option-list" id="modelList">
@@ -131,4 +135,3 @@
 <script src="/static/js/wizard.js"></script>
 </body>
 </html>
-

@@ -54,7 +54,7 @@
       <div class="composer-inner">
         <div class="composer-scope">
           <span class="meta">工作区</span>
-          <input id="wsInput" placeholder="留空使用默认工作区">
+          <input id="wsInput" placeholder="填绝对路径或 ~/路径；留空用默认工作区">
           <button class="ghost" id="wsDefault" title="恢复默认工作区">默认</button>
           <span class="hint grow" id="wsReal"></span>
         </div>
@@ -63,6 +63,10 @@
           <div id="skillPicker" class="skill-picker" style="display:none"></div>
         </div>
         <div class="composer-actions">
+          <label class="check-row mode-toggle" title="极简模式：提示词≤15字；仅终端 execute_command + stop（介绍各≤15字）；每轮最多 1 次调用；不加载技能">
+            <input id="minimalMode" type="checkbox">
+            <span>极简模式</span>
+          </label>
           <button class="primary" id="send">发送</button>
           <button class="danger" id="stop" style="display:none">停止生成</button>
           <span class="grow"></span>

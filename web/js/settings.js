@@ -94,6 +94,7 @@ function modelsOf(pid) {
 
 function syncModelList() {
   paintModelList(modelsOf(document.getElementById('mProv').value));
+  paintFallback();
 }
 
 document.getElementById('resetForm').onclick = function () {
@@ -207,6 +208,116 @@ function paintModel() {
   syncModelList();
 }
 
+/* ---------- AI 校正分类 ---------- */
+document.getElementById('classifyModels').onclick = async function () {
+  const pid = document.getElementById('mProv').value;
+  if (!pid) return toast('请先添加一个提供商', 'err');
+  this.disabled = true;
+  try {
+    const res = await ws.call('providers.classify_models',
+      { pid: pid, force: isChecked('classifyForce') });
+    await reload();
+    document.getElementById('mProv').value = pid;
+    syncModelList();
+    toast(res.count ? ('AI 校正了 ' + res.count + ' 个模型类型（已本地缓存）')
+      : 'AI 未给出可确认的类型（不确定的不输出）', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+  finally { this.disabled = false; }
+};
+
+/* ---------- 故障切换模型列表（独立列表，不影响模型总列表） ---------- */
+let fallbackModels = [];
+
+function paintFallback() {
+  const pid = document.getElementById('mProv').value;
+  const p = (cfg.providers || []).find(x => x.id === pid);
+  fallbackModels = ((p && p.fallback_models) || []).slice();
+  document.getElementById('fbCount').textContent = fallbackModels.length;
+  const box = document.getElementById('fbList');
+  box.innerHTML = '';
+  const opts = document.getElementById('fbOptions');
+  opts.innerHTML = '';
+  modelsOf(pid).forEach(function (m) {
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opts.appendChild(opt);
+  });
+  if (!fallbackModels.length) {
+    box.innerHTML = '<div class="empty">暂无模型，可添加或从左侧列表自动填充</div>';
+    return;
+  }
+  fallbackModels.forEach(function (mid, i) {
+    const row = el('div', 'fb-row');
+    row.appendChild(el('span', 'fb-order', String(i + 1)));
+    row.appendChild(el('span', 'grow', mid));
+    if (i > 0) {
+      const up = el('button', 'ghost', '↑');
+      up.title = '上移';
+      up.onclick = function () { moveFallback(i, -1); };
+      row.appendChild(up);
+    }
+    if (i < fallbackModels.length - 1) {
+      const down = el('button', 'ghost', '↓');
+      down.title = '下移';
+      down.onclick = function () { moveFallback(i, 1); };
+      row.appendChild(down);
+    }
+    const del = el('button', 'danger', '删除');
+    del.onclick = function () {
+      const next = fallbackModels.filter((_, idx) => idx !== i);
+      saveFallback(next, '已从故障切换列表移除');
+    };
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+
+async function saveFallback(models, message) {
+  const pid = document.getElementById('mProv').value;
+  if (!pid) return;
+  try {
+    const res = await ws.call('providers.fallback_models', { pid: pid, models: models });
+    const p = (cfg.providers || []).find(x => x.id === pid);
+    if (p) { p.fallback_models = res.models; p.fallback_initialized = true; }
+    paintFallback();
+    markSaved('故障切换列表已保存');
+    if (message) toast(message, 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function moveFallback(index, delta) {
+  const next = fallbackModels.slice();
+  const target = index + delta;
+  if (target < 0 || target >= next.length) return;
+  const tmp = next[index];
+  next[index] = next[target];
+  next[target] = tmp;
+  saveFallback(next, '顺序已更新');
+}
+
+document.getElementById('fbAdd').onclick = function () {
+  const input = document.getElementById('fbNew');
+  const mid = input.value.trim();
+  if (!mid) return toast('请输入模型 ID', 'err');
+  if (fallbackModels.indexOf(mid) !== -1) return toast('该模型已在列表中', 'err');
+  input.value = '';
+  saveFallback(fallbackModels.concat([mid]), '已添加到故障切换列表');
+};
+
+document.getElementById('fbRefill').onclick = async function () {
+  const pid = document.getElementById('mProv').value;
+  if (!pid) return toast('请先添加一个提供商', 'err');
+  this.disabled = true;
+  try {
+    const res = await ws.call('providers.fallback_models', { pid: pid, refill: true });
+    const p = (cfg.providers || []).find(x => x.id === pid);
+    if (p) { p.fallback_models = res.models; p.fallback_initialized = true; }
+    paintFallback();
+    toast('已填入 ' + res.models.length + ' 个文本模型', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+  finally { this.disabled = false; }
+};
+
 document.getElementById('mSearch').oninput = function () { paintModelList(allModels); };
 document.getElementById('mProv').onchange = function () { syncModelList(); };
 
@@ -239,6 +350,7 @@ function paintParams() {
   document.getElementById('pMaxTokens').value = cfg.ai.max_tokens || '';
   document.getElementById('pTemp').value = cfg.ai.temperature ?? '';
   document.getElementById('pTimeout').value = cfg.ai.timeout || '';
+  document.getElementById('pMaxRetries').value = cfg.ai.max_retries ?? 7;
 }
 
 document.getElementById('saveParams').onclick = async function () {
@@ -246,7 +358,8 @@ document.getElementById('saveParams').onclick = async function () {
     await ws.call('config.put', { ai: {
       max_tokens: Number(document.getElementById('pMaxTokens').value) || 8192,
       temperature: Number(document.getElementById('pTemp').value),
-      timeout: Number(document.getElementById('pTimeout').value) || 180
+      timeout: Number(document.getElementById('pTimeout').value) || 180,
+      max_retries: Math.max(1, Number(document.getElementById('pMaxRetries').value) || 7)
     } });
     await reload();
     markSaved('生成参数已保存');
@@ -559,7 +672,7 @@ function openCustomPromptEditor(item) {
   document.getElementById('cpId').value = editing ? item.id : '';
   document.getElementById('cpName').value = editing ? (item.name || '') : '';
   document.getElementById('cpContent').value = editing ? (item.content || '') : '';
-  document.getElementById('cpEnabled').checked = editing ? item.enabled !== false : true;
+  setChecked('cpEnabled', editing ? item.enabled !== false : true);
   document.getElementById('customPromptEditor').style.display = 'block';
   updateCustomPromptCount();
   document.getElementById('cpName').focus();
@@ -585,9 +698,9 @@ document.getElementById('saveCustomPrompt').onclick = async function () {
   this.disabled = true;
   try {
     if (id) {
-      await ws.call('prompts.update', { id: id, name: name, content: content, enabled: document.getElementById('cpEnabled').checked });
+      await ws.call('prompts.update', { id: id, name: name, content: content, enabled: isChecked('cpEnabled') });
     } else {
-      await ws.call('prompts.add', { name: name, content: content, enabled: document.getElementById('cpEnabled').checked });
+      await ws.call('prompts.add', { name: name, content: content, enabled: isChecked('cpEnabled') });
     }
     closeCustomPromptEditor();
     await refreshCustomPrompts();

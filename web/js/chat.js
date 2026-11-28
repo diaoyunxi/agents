@@ -10,6 +10,37 @@ let controller = null;  // 运行中任务标记
 let cur = null;
 let lastChangeKey = '';
 const convListEl = document.getElementById('convList');
+const runningConvIds = new Set();  // 正在运行任务的 conversation id
+
+/* 运行中指示器 */
+function markConvoRunning(id, running) {
+  if (!id) return;
+  if (running) runningConvIds.add(id); else runningConvIds.delete(id);
+  syncConvoRunningBadge(id);
+}
+
+function syncConvoRunningBadge(id) {
+  const item = convListEl.querySelector('.convo[data-id="' + CSS.escape(id) + '"]');
+  if (!item) return;
+  let spin = item.querySelector('.convo-running');
+  if (runningConvIds.has(id)) {
+    if (!spin) {
+      spin = el('span', 'convo-running');
+      spin.innerHTML = '<span class="spinner"></span> 运行中';
+      spin.title = '该对话正在运行中';
+      const titleEl = item.querySelector('.convo-title');
+      if (titleEl) titleEl.after(spin);
+      else item.appendChild(spin);
+    }
+  } else if (spin) {
+    spin.remove();
+  }
+}
+
+/* 列表重建后，为所有仍处于运行状态的对话补打徽标 */
+function applyRunningBadges() {
+  runningConvIds.forEach(function (id) { syncConvoRunningBadge(id); });
+}
 
 /* ---------- 滚动 ---------- */
 function scrollDown() { threadEl.scrollTop = threadEl.scrollHeight; }
@@ -169,7 +200,13 @@ function addToolBlock(call) {
 function addQuestionBlock(ev) {
   if (!cur) return;
   const q = ev.question || ev.data || {};
+  const qid = q.id || '';
+  // resync 事件与 pending_questions 可能带来同一个问题；避免重复卡片
+  if (qid && Array.prototype.some.call(document.querySelectorAll('.call.question'), function (box) {
+    return box.dataset.qid === qid;
+  })) return;
   const box = el('div', 'call question');
+  box.dataset.qid = qid;
   const head = el('div', 'call-head');
   head.appendChild(el('span', 'tag', '提问'));
   head.appendChild(el('span', 'nm', q.id || 'question'));
@@ -356,6 +393,12 @@ async function refreshConversationList() {
   try {
     const res = await ws.call('conversations.list');
     list = res.conversations || [];
+    // 同步运行中任务（后端返回 running: {cid: info}）
+    const running = res.running || {};
+    const nextRunning = new Set(Object.keys(running));
+    const prev = Array.from(runningConvIds);
+    prev.forEach(function (id) { if (!nextRunning.has(id)) markConvoRunning(id, false); });
+    nextRunning.forEach(function (id) { markConvoRunning(id, true); });
   } catch (err) { /* 忽略 */ }
   convListEl.innerHTML = '';
   if (!list.length) {
@@ -367,7 +410,20 @@ async function refreshConversationList() {
     item.dataset.id = c.id;
     if (c.id === currentConvId) item.classList.add('active');
     item.appendChild(el('div', 'convo-title', c.title || '新对话'));
-    item.appendChild(el('div', 'convo-meta', (c.updated_at || '') + ' · ' + (c.message_count || 0) + ' 条'));
+    if (runningConvIds.has(c.id)) {
+      const spin = el('span', 'convo-running');
+      spin.innerHTML = '<span class="spinner"></span> 运行中';
+      spin.title = '该对话正在运行中';
+      item.appendChild(spin);
+    }
+    const metaLine = (c.updated_at || '') + ' · ' + (c.message_count || 0) + ' 条';
+    const meta = el('div', 'convo-meta', metaLine);
+    item.appendChild(meta);
+    if (c.workspace) {
+      const wsTag = el('span', 'convo-ws', c.workspace);
+      wsTag.title = c.workspace;
+      meta.appendChild(wsTag);
+    }
     const del = el('button', 'convo-del', '×');
     del.title = '删除对话';
     del.onclick = async function (e) {
@@ -383,6 +439,7 @@ async function refreshConversationList() {
     item.onclick = function () { loadConversationById(c.id); };
     convListEl.appendChild(item);
   });
+  applyRunningBadges();
 }
 
 async function loadConversationById(id) {
@@ -392,6 +449,7 @@ async function loadConversationById(id) {
     convTitle = res.conversation.title || '新对话';
     document.getElementById('wsInput').value = res.conversation.workspace || '';
     paintWorkspaceHint();
+    finishTurn();           // 切换对话时清掉上一对话的渲染状态
     clearThread();
     const msgs = res.conversation.messages || [];
     if (!msgs.length) { showIntroPlaceholder(); }
@@ -401,6 +459,9 @@ async function loadConversationById(id) {
         else addAssistantTurn(m);
       });
     }
+    // 接管运行中的任务：即使徽标尚未同步也用 chat.attach 补齐缓冲事件、
+    // 停止按钮与挂起问题；后端会在任务未运行时返回 running=false。
+    await attachRunningConversation(id, false);
     await refreshConversationList();
   } catch (err) { toast(err.message, 'err'); }
 }
@@ -415,6 +476,7 @@ async function ensureConversation() {
 }
 
 document.getElementById('newChat').onclick = async function () {
+  finishTurn();
   currentConvId = null;
   convTitle = '';
   document.getElementById('wsInput').value = '';
@@ -530,6 +592,9 @@ function insertSkill(name) {
         const active = items[Math.min(idx, items.length - 1)];
         insertSkill(active.dataset.name);
       } else if (e.key === 'Escape') { closePicker(); }
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
     }
   });
   document.addEventListener('click', function (e) {
@@ -637,6 +702,17 @@ function handleEvent(ev) {
     case 'fallback':
       toast(ev.message, 'err');
       break;
+    case 'model_switched': {
+      const text = '模型 ' + (ev.from || '') + ' 因 ' + (ev.reason || '请求失败') +
+        ' 切换到 ' + (ev.to || '');
+      cur.modelBadge.textContent = ev.to || '';
+      document.getElementById('status').textContent =
+        (ev.provider || document.getElementById('status').textContent.split(' · ')[0] || '') +
+        ' · ' + (ev.to || '');
+      cur.tail.innerHTML += '<p class="hint" style="color:#a9542f">' + escapeHtml(text) + '</p>';
+      toast(text, 'err');
+      break;
+    }
     case 'limit':
       cur.tail.innerHTML += '<p class="hint">' + escapeHtml(ev.message) + '</p>';
       break;
@@ -673,6 +749,7 @@ document.getElementById('stop').onclick = async function () {
 };
 
 function finishTurn() {
+  if (controller) markConvoRunning(controller, false);
   controller = null;
   cur = null;
   document.getElementById('send').style.display = 'inline-block';
@@ -707,6 +784,7 @@ async function send() {
   document.getElementById('send').style.display = 'none';
   document.getElementById('stop').style.display = 'inline-block';
   document.getElementById('status').innerHTML = '<span class="spinner"></span> 生成中';
+  markConvoRunning(currentConvId, true);
 
   try {
     await ws.call('chat.send', {
@@ -715,7 +793,8 @@ async function send() {
       provider_id: document.getElementById('providerSel').value,
       model: document.getElementById('modelSel').value,
       workspace: wsValue(),
-      skills: mentionedSkills.length ? mentionedSkills : null
+      skills: mentionedSkills.length ? mentionedSkills : null,
+      mode: isChecked('minimalMode') ? 'minimal' : ''
     });
   } catch (err) {
     cur.tail.innerHTML += '<p style="color:#b2492f">' + escapeHtml(err.message) + '</p>';
@@ -729,10 +808,22 @@ document.getElementById('send').onclick = function () {
 
 /* ---------- 重连回放 ---------- */
 function onReconnect(data) {
-  // 回放缓冲事件
+  // 运行中任务：先根据重连回放的 running_tasks 恢复徽标与按钮
+  const running = data.running_tasks || {};
+  const runningSet = new Set(Object.keys(running));
+  const prevRunning = Array.from(runningConvIds);
+  prevRunning.forEach(function (id) { if (!runningSet.has(id)) markConvoRunning(id, false); });
+  Object.keys(running).forEach(function (cid) {
+    markConvoRunning(cid, true);
+  });
+  applyRunningBadges();
+  refreshConversationList().catch(function () { /* 忽略 */ });
+
+  // 回放缓冲事件（resync 携带；连接从未断开时可能为空）
   const events = data.events || [];
   if (events.length && cur) {
     events.forEach(function (ev) {
+      if (ev.conversation_id && ev.conversation_id !== currentConvId) return;
       if (ev.event === 'chat.start') {
         cur.modelBadge.textContent = ev.model || ev.provider || '';
         document.getElementById('status').textContent = (ev.provider || '') + ' · ' + (ev.model || '');
@@ -740,21 +831,56 @@ function onReconnect(data) {
       handleEvent(ev);
     });
   }
-  // 恢复挂起问题
+  // 恢复挂起问题（只恢复当前会话的，避免误答其它对话）
   const pending = data.pending_questions || [];
   pending.forEach(function (q) {
+    if (q.conversation_id && q.conversation_id !== currentConvId) return;
     if (cur) addQuestionBlock({ question: q, id: q.id });
   });
-  // 运行中任务
-  const running = data.running_tasks || {};
-  Object.keys(running).forEach(function (cid) {
-    if (cid === currentConvId) {
-      controller = cid;
-      document.getElementById('send').style.display = 'none';
-      document.getElementById('stop').style.display = 'inline-block';
-      document.getElementById('status').innerHTML = '<span class="spinner"></span> 生成中';
-    }
+  // 若当前对话有运行中任务，用 chat.attach 补齐恢复：
+  // - 连接断开重连：resync 已回放缓冲事件（replayed=true），attach 只恢复按钮/挂起问题
+  // - 连接从未断开（重新打开页面/CLI）：attach 完整回放事件并重新渲染线程
+  if (currentConvId && running[currentConvId]) {
+    attachRunningConversation(currentConvId, events.length > 0);
+  }
+}
+
+/* 附加到运行中的对话：回放缓冲事件 + 恢复 UI 状态（按钮、挂起问题）。
+   仅对当前正在查看的对话生效；其它运行中对话只刷新徽标。
+   replayed=true 表示线程已重新渲染并回放过事件，避免重连场景重复回放。 */
+async function attachRunningConversation(id, replayed) {
+  if (!id || id !== currentConvId) return;
+  const att = await ws.call('chat.attach', { conversation_id: id }).catch(function () { return null; });
+  if (!att) return;
+  if (att.events && att.events.length && !controller && !replayed) {
+    // 连接从未断开：resync 未携带该会话事件，需完整重新渲染线程再回放
+    clearThread();
+    const conv = att.conversation;
+    const msgs = (conv && conv.messages) || [];
+    msgs.forEach(function (m) {
+      if (m.role === 'user') addUserTurn(m.content);
+      else addAssistantTurn(m);
+    });
+    cur = newAssistant();
+    att.events.forEach(function (ev) { handleEvent(ev); });
+  }
+  if (att.running) {
+    controller = id;
+    document.getElementById('send').style.display = 'none';
+    document.getElementById('stop').style.display = 'inline-block';
+    document.getElementById('status').innerHTML = '<span class="spinner"></span> 运行中';
+  } else {
+    finishTurn();
+    markConvoRunning(id, false);
+  }
+  const pending = att.pending_questions || [];
+  pending.forEach(function (q) {
+    if (q.conversation_id && q.conversation_id !== id) return;
+    if (cur) addQuestionBlock({ question: q, id: q.id });
   });
+  const running2 = att.running_tasks || {};
+  Object.keys(running2).forEach(function (cid) { markConvoRunning(cid, true); });
+  applyRunningBadges();
 }
 
 // 监听 chat_event（后端 agent_runtime 推的事件流）
@@ -768,7 +894,7 @@ ws.on('reconnect', onReconnect);
 
 /* ---------- 启动 ---------- */
 loadModels().catch(err => toast(err.message, 'err'));
-refreshConversationList().catch(err => toast(err.message, 'err'));
+refreshConversationList().then(function () { applyRunningBadges(); }).catch(err => toast(err.message, 'err'));
 loadSkillList().catch(function () { /* 技能列表加载失败时 $ 选择器不可用 */ });
 
 // 加载默认工作区

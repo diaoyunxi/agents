@@ -18,12 +18,22 @@ import function_tools
 import interaction
 import mcp_manager
 import prompt_builder
+import skill_loader
 import tool_parser
 from common import ChangeCollector
 from tools import loader as tool_loader
 
 # 控制信号工具：模型调用它即表示「本次任务到此结束」
 STOP_TOOL = "stop"
+
+# 极简模式下唯一暴露的业务工具：通过终端完成读写文件、执行命令等工作
+MINIMAL_MODE_TOOL = "execute_command"
+
+# 极简模式下两个工具的介绍，各自不超过 15 字
+MINIMAL_TOOL_DESCRIPTIONS = {
+    MINIMAL_MODE_TOOL: "在工作区执行命令",
+    STOP_TOOL: "任务完成后调用以结束",
+}
 
 # 模型未调用任何工具时的续推提示；连续触发到上限则强制结束，避免死循环
 IDLE_PUSH_LIMIT = 3
@@ -105,56 +115,82 @@ def _tool_message(tool_call_id: str, output: str, images: list) -> dict:
 def build_messages_from_history(history, user_input: str, enabled_tool_names=None) -> list:
     """把前端保存的历史消息转换为可传给模型的 OpenAI 消息列表。
 
-    只有「tool_call_id 能配对的 assistant.tool_calls + tool_results」且工具名仍可用时
-    才会重放；未配对或工具已被禁用的历史工具调用会降级为普通 assistant 文本，避免刷新后
-    把残缺/不可执行的 tool 消息发给模型。
+    配对规则：优先用 tool_call_id；老数据或正文调用可能缺 id，此时按「工具名 + 顺序」
+    兜底配对。只有能配对的 assistant.tool_calls + tool_results 且工具仍可用时才重放；
+    未配对或工具已被禁用的历史工具调用降级为普通 assistant 文本，避免把残缺/不可执行的
+    tool 消息发给模型。
     """
 
     allowed_names = set(enabled_tool_names or [])
     messages: list = []
     for item in history:
+        if not isinstance(item, dict):
+            continue
         role = item.get("role")
         content = item.get("content")
-        if role in ("user", "assistant") and (content or item.get("tool_calls") or item.get("tool_results")):
-            if role == "assistant" and item.get("tool_calls"):
-                tool_results = item.get("tool_results") or []
-                result_by_id = {
-                    str(r.get("tool_call_id") or ""): str(r.get("output") or "")
-                    for r in tool_results if isinstance(r, dict)
-                }
-                paired_calls = []
-                for tc in item["tool_calls"]:
-                    if not isinstance(tc, dict):
-                        continue
-                    tc_id = str(tc.get("id") or "")
-                    tc_name = str(tc.get("name") or "")
-                    if not tc_id or tc_id not in result_by_id:
-                        continue
-                    if allowed_names and tc_name not in allowed_names:
-                        continue
-                    paired_calls.append((tc_id, tc))
-                if not paired_calls:
-                    messages.append({"role": role, "content": content})
+        if role not in ("user", "assistant"):
+            continue
+        if not (content or item.get("tool_calls") or item.get("tool_results")):
+            continue
+        if role == "assistant" and (item.get("tool_calls") or item.get("tool_results")):
+            results = [r for r in (item.get("tool_results") or []) if isinstance(r, dict)]
+            by_id = {}
+            for r in results:
+                rid = str(r.get("tool_call_id") or "")
+                if rid:
+                    by_id[rid] = r
+            used: set = set()
+            paired: list[tuple[str, dict, str]] = []
+            for pos, tc in enumerate(item.get("tool_calls") or []):
+                if not isinstance(tc, dict):
                     continue
+                tc_id = str(tc.get("id") or "")
+                tc_name = str(tc.get("name") or "")
+                if allowed_names and tc_name not in allowed_names:
+                    continue
+                result = by_id.get(tc_id) if tc_id else None
+                result_key: object = tc_id if tc_id else None
+                if result is None:
+                    # 兜底：按工具名找尚未配对的 result（兼容无 id 的历史数据）
+                    for i, r in enumerate(results):
+                        if i in used:
+                            continue
+                        if str(r.get("tool") or "") == tc_name:
+                            result = r
+                            result_key = i
+                            break
+                if result is None:
+                    # 再兜底：按出现顺序取第一个未配对的 result
+                    for i, r in enumerate(results):
+                        if i not in used:
+                            result = r
+                            result_key = i
+                            break
+                if result is None:
+                    continue
+                used.add(result_key)
+                replay_id = tc_id or "call_{0}".format(pos + 1)
+                paired.append((replay_id, tc, str(result.get("output") or "")))
+            if paired:
                 messages.append({
                     "role": role,
                     "content": content if isinstance(content, str) and content else None,
                     "tool_calls": [
                         {
-                            "id": tc_id,
+                            "id": rid,
                             "type": "function",
                             "function": {
                                 "name": str(tc.get("name") or ""),
                                 "arguments": json.dumps(tc.get("arguments") or {}, ensure_ascii=False),
                             },
                         }
-                        for tc_id, tc in paired_calls
+                        for rid, tc, _output in paired
                     ],
                 })
-                for tc_id, _tc in paired_calls:
-                    messages.append(_tool_message(tc_id, result_by_id[tc_id], []))
-            else:
-                messages.append({"role": role, "content": content})
+                for rid, _tc, output in paired:
+                    messages.append(_tool_message(rid, output, []))
+                continue
+        messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": user_input})
     return messages
 
@@ -189,43 +225,82 @@ def _format_results(results: list) -> str:
     return "\n".join(lines)
 
 
-async def run_chat(user_input, history=None, provider_id="", model="", skill_names=None):
+async def run_chat(user_input, history=None, provider_id="", model="", skill_names=None, mode=""):
     """执行一轮完整对话，产出事件字典流。
 
     `skill_names`:
       - 列表 → 按指定技能加载
       - None → 自动选择（调用 skill_selector）
+    `mode="minimal"` 极简模式：系统提示词 ≤15 字；只暴露终端执行工具 + stop（介绍各 ≤15 字）；
+      每轮最多 1 次工具调用；不加载技能（即使请求里指定了 skills）。
     """
     import skill_selector
 
+    minimal = str(mode).strip().lower() == "minimal"
     history = history or []
     limits = _limits()
     enabled = limits.get("enabled", True)
     max_rounds = int(limits.get("max_rounds", 25)) if enabled else 200
     max_total = int(limits.get("max_total_calls", 60)) if enabled else 100000
-    max_per_round = int(limits.get("max_calls_per_round", 10)) if enabled else 1000
+    max_per_round = 1 if minimal else (int(limits.get("max_calls_per_round", 10)) if enabled else 1000)
 
     provider, chosen_model = resolve_provider(provider_id, model)
     await mcp_manager.refresh_prompt()
     model_type = ai_client.model_type_of(provider, chosen_model)
 
-    # 技能路由：用户明确指定 → 直接用；未指定 → 独立模型请求选择
-    if skill_names is not None:
-        selected_skills = skill_names
+    # 技能路由：用户明确指定 → 直接用；未指定 → 独立模型请求选择，并由用户确认
+    pending_skill_question = None
+    if minimal:
+        # 极简模式不加载任何技能，也不发起技能选择/确认请求
+        selected_skills = []
+        skill_note = "极简模式：不加载技能"
+    elif skill_names is not None:
+        selected_skills = [s for s in skill_names if str(s).strip()]
         skill_note = "用户指定技能: " + (", ".join(selected_skills) if selected_skills else "（无）")
     else:
         sel = await skill_selector.select_skills(user_input, provider_id, model)
-        selected_skills = sel["skills"]
-        skill_note = sel.get("note", "")
+        suggested = [s for s in (sel.get("skills") or []) if str(s).strip()]
+        base_note = sel.get("note", "")
+        options = []
+        if suggested:
+            options.append({
+                "label": "使用推荐技能",
+                "description": "加载: " + ", ".join(suggested),
+            })
+        options.append({
+            "label": "不加载技能",
+            "description": "仅使用系统提示词和工具，不注入任何技能文档",
+        })
+        options.append({
+            "label": "加载全部技能",
+            "description": "注入 skills/ 下全部技能（提示词会很长，不推荐）",
+        })
+        selected_skills = suggested
+        skill_note = (base_note + "；" if base_note else "") + "等待用户确认技能选择"
+        pending_skill_question = {
+            "suggested": suggested,
+            "base_note": base_note,
+            "question": {
+                "id": interaction.create_question(
+                    "自动选择的技能为：{0}。是否按此加载？".format(", ".join(suggested) if suggested else "（无）"),
+                    options,
+                    multi_select=False,
+                ),
+                "question": "自动选择的技能为：{0}。是否按此加载？".format(", ".join(suggested) if suggested else "（无）"),
+                "options": options,
+                "multi_select": False,
+                "timeout": 600,
+            },
+        }
 
-    system = prompt_builder.build_system_prompt(skill_names=selected_skills) + "\n\n" + prompt_builder.build_user_context()
     started = time.time()
-    yield {
+    start_event = {
         "event": "start",
         "session_id": uuid.uuid4().hex[:12],
         "provider": provider.get("name") or provider.get("id"),
         "model": chosen_model,
         "model_type": model_type,
+        "mode": "minimal" if minimal else "normal",
         "workspace": str(config.workspace_dir()),
         "skills": selected_skills,
         "skill_note": skill_note,
@@ -235,6 +310,35 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
             "max_calls_per_round": max_per_round,
         },
     }
+    yield start_event
+
+    if pending_skill_question:
+        q = pending_skill_question["question"]
+        yield {"event": "question", "tool": "skill_selector", "question": q}
+        answer = await interaction.wait(q["id"], int(q.get("timeout", 600)))
+        suggested = pending_skill_question["suggested"]
+        base_note = pending_skill_question["base_note"]
+        if "不加载" in answer:
+            selected_skills = []
+            skill_note = "用户确认：不加载技能"
+        elif "加载全部" in answer:
+            selected_skills = skill_loader.skill_names()
+            skill_note = "用户确认：加载全部技能"
+        else:
+            selected_skills = suggested
+            skill_note = "用户确认：使用推荐技能" + (" (" + ", ".join(suggested) + ")" if suggested else "（无）")
+        if base_note:
+            skill_note = base_note + "；" + skill_note
+        # 更新前端显示的技能状态
+        start_event = dict(start_event)
+        start_event["skills"] = selected_skills
+        start_event["skill_note"] = skill_note
+        yield start_event
+
+    # 极简模式：系统提示词只给核心 Agent 身份 + 工具调用协议，不附加工作区目录清单
+    system = prompt_builder.build_system_prompt(skill_names=selected_skills, minimal=minimal)
+    if not minimal:
+        system += "\n\n" + prompt_builder.build_user_context()
 
     with ChangeCollector() as collector:
         total_calls = 0
@@ -243,53 +347,138 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
         stop_reason = "completed"
         stop_detail = ""
         # 构建 OpenAI function calling 所需的 tools schema（失败则降级为正文调用）
+        # 默认只暴露常用工具，其余工具通过 load_tools 按需加载；
+        # 极简模式只暴露终端执行工具 + stop（介绍各 ≤15 字），且无法用 load_tools 扩展。
         tools = []
         enabled_tool_names = set()
+        all_enabled_tools_by_name = {t["name"]: t for t in tool_loader.list_enabled_tools()}
+        dynamic_tool_names = set()
+        history_tool_names = set()
+        replay_tool_names = ({MINIMAL_MODE_TOOL, STOP_TOOL} if minimal
+                             else set(all_enabled_tools_by_name.keys()) | {STOP_TOOL})
         if config.get("ai.use_function_calling", True):
             try:
-                builtin = tool_loader.list_enabled_tools()
-                mcp_tools = await mcp_manager.list_all_tools()
-                toggles = config.get("tool_toggles", {}) or {}
-                mcp_tools = [t for t in mcp_tools if toggles.get(t.get("name", ""), True) is not False]
-                tools = function_tools.build_function_tools(builtin, mcp_tools, [function_tools.STOP_FUNCTION])
+                all_enabled_tools_by_name = {t["name"]: t for t in tool_loader.list_enabled_tools()}
+                if minimal:
+                    exec_tool = all_enabled_tools_by_name.get(MINIMAL_MODE_TOOL)
+                    builtin = ([dict(exec_tool, description=MINIMAL_TOOL_DESCRIPTIONS[MINIMAL_MODE_TOOL])]
+                               if exec_tool else [])
+                    mcp_tools = []
+                    # 复制一份，避免改写全局 STOP_FUNCTION 影响普通模式
+                    stop_function = {
+                        "type": "function",
+                        "function": dict(function_tools.STOP_FUNCTION["function"],
+                                         description=MINIMAL_TOOL_DESCRIPTIONS[STOP_TOOL]),
+                    }
+                else:
+                    builtin = tool_loader.list_default_exposed_tools()
+                    mcp_tools = await mcp_manager.list_all_tools()
+                    toggles = config.get("tool_toggles", {}) or {}
+                    mcp_tools = [t for t in mcp_tools if toggles.get(t.get("name", ""), True) is not False]
+                    stop_function = function_tools.STOP_FUNCTION
+                dynamic_tool_names = {t["name"] for t in builtin}
+                tools = function_tools.build_function_tools(builtin, mcp_tools, [stop_function])
                 enabled_tool_names = {t.get("function", {}).get("name") for t in tools if t.get("function", {}).get("name")}
+                # 历史重放允许所有启用工具，避免动态加载过的工具调用在下一轮被降级为纯文本
+                history_tool_names = replay_tool_names | {
+                    str(t.get("name") or "") for t in mcp_tools if t.get("name")
+                }
             except Exception as exc:  # noqa: BLE001
                 print("[runtime] 构建函数工具失败，降级为正文调用: " + str(exc))
                 tools = []
+                dynamic_tool_names = set()
+                enabled_tool_names = set()
+                history_tool_names = replay_tool_names
+        else:
+            history_tool_names = replay_tool_names
         messages = [{"role": "system", "content": system}]
         if tools:
-            messages.extend(build_messages_from_history(history, user_input, enabled_tool_names=enabled_tool_names)[:-1])
+            messages.extend(build_messages_from_history(history, user_input, enabled_tool_names=history_tool_names))
         else:
-            messages.extend(build_messages_from_history(history, user_input)[:-1])
+            messages.extend(build_messages_from_history(history, user_input))
+        async def _request_once(model_id):
+            """对指定模型请求一次；返回 (事件, 正文, 思考, 工具调用, 状态码错误, 致命错误)。
+
+            429 退避耗尽或非 2xx 由 ai_client.AIError 带状态码抛出，交外层决定是否切换
+            模型；其它流式异常保持原有「流式 → 一次性返回」回退。失败时的事件先缓存，
+            切换模型后丢弃，避免把半成品输出推给前端。
+            """
+            events = []
+            text = ""
+            thoughts = ""
+            calls = []
+            status_error = None
+            fatal_error = None
+            stream_error = ""
+            try:
+                async for item in ai_client.stream_chat(provider, model_id, messages,
+                                                        tools=tools or None):
+                    kind = item.get("type")
+                    chunk = str(item.get("content") or "")
+                    if kind == "thinking_delta":
+                        thoughts += chunk
+                        events.append({"event": "thinking", "content": chunk, "delta": True})
+                    elif kind == "content_delta":
+                        text += chunk
+                        events.append({"event": "delta", "content": chunk})
+                    elif kind == "tool_calls":
+                        calls = item.get("calls") or []
+            except ai_client.AIError as exc:
+                status_error = exc
+            except Exception as exc:  # noqa: BLE001
+                stream_error = str(exc)
+                try:
+                    text, thoughts, calls = await ai_client.chat(
+                        provider, model_id, messages, tools=tools or None)
+                    if text:
+                        events.append({"event": "delta", "content": text})
+                    events.append({"event": "fallback",
+                                   "message": "流式不可用，已回退为一次性返回: " + stream_error})
+                except ai_client.AIError as exc2:
+                    status_error = exc2
+                except Exception as exc2:  # noqa: BLE001
+                    fatal_error = exc2
+                    events.append({"event": "error", "message": str(exc2) or stream_error})
+            return events, text, thoughts, calls, status_error, fatal_error
+
         for round_index in range(1, max_rounds + 1):
             yield {"event": "round", "index": round_index}
             content = ""
             reasoning = ""
             tool_calls = []
-            stream_error = ""
-            try:
-                async for item in ai_client.stream_chat(provider, chosen_model, messages, tools=tools or None):
-                    kind = item.get("type")
-                    chunk = str(item.get("content") or "")
-                    if kind == "thinking_delta":
-                        reasoning += chunk
-                        yield {"event": "thinking", "content": chunk, "delta": True}
-                    elif kind == "content_delta":
-                        content += chunk
-                        yield {"event": "delta", "content": chunk}
-                    elif kind == "tool_calls":
-                        tool_calls = item.get("calls") or []
-            except Exception as exc:  # noqa: BLE001
-                stream_error = str(exc)
-                try:
-                    content, reasoning, tool_calls = await ai_client.chat(
-                        provider, chosen_model, messages, tools=tools or None)
-                except Exception as exc2:  # noqa: BLE001
-                    yield {"event": "error", "message": str(exc2) or stream_error}
+            # 故障切换：当前模型 + fallback 列表里的下一个模型（按列表顺序，走完为止）
+            attempts = [chosen_model] + ai_client.fallback_model_candidates(provider, chosen_model)
+            round_failed = False
+            for attempt_idx, attempt_model in enumerate(attempts):
+                events, content, reasoning, tool_calls, status_error, fatal_error = (
+                    await _request_once(attempt_model))
+                if status_error is not None or fatal_error is not None:
+                    if status_error is not None and attempt_idx + 1 < len(attempts):
+                        next_model = attempts[attempt_idx + 1]
+                        status = int(getattr(status_error, "status", 0) or 0)
+                        yield {
+                            "event": "model_switched",
+                            "from": attempt_model,
+                            "to": next_model,
+                            "status": status,
+                            "reason": ("HTTP {0}".format(status) if status
+                                       else str(status_error)),
+                        }
+                        chosen_model = next_model
+                        model_type = ai_client.model_type_of(provider, chosen_model)
+                        continue
+                    for ev in events:
+                        yield ev
+                    if status_error is not None:
+                        yield {"event": "error", "message": str(status_error)}
                     stop_reason = "error"
+                    round_failed = True
                     break
-                yield {"event": "delta", "content": content}
-                yield {"event": "fallback", "message": "流式不可用，已回退为一次性返回: " + stream_error}
+                for ev in events:
+                    yield ev
+                break
+            if round_failed:
+                break
 
             if reasoning:
                 yield {"event": "thinking_done", "content": reasoning}
@@ -314,9 +503,12 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
             segments = tool_parser.parse_segments(content)
             inline_calls = [seg for seg in segments if seg["type"] == "tool_call"]
             broken = [seg for seg in segments if seg["type"] == "tool_call_error"]
+            for i, seg in enumerate(inline_calls):
+                seg["tool_call_id"] = "inline_{0}_{1}".format(round_index, i)
             for nc in native_calls:
                 segments.append({"type": "tool_call", "tool": nc["name"],
-                                 "arguments": nc["arguments"], "thought": "", "raw": nc["raw_args"]})
+                                 "arguments": nc["arguments"], "thought": "", "raw": nc["raw_args"],
+                                 "tool_call_id": str(nc.get("id") or "")})
 
             yield {
                 "event": "message",
@@ -345,26 +537,32 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                 for nc in native_calls:
                     name = nc["name"]
                     args = nc["arguments"]
+                    call_id = str(nc.get("id") or "")
+                    # 每个调用都先发 tool_start，便于后端按 id 完整收集 tool_calls
+                    yield {"event": "tool_start", "tool": name, "arguments": args,
+                           "thought": "", "tool_call_id": call_id}
                     deny = _check_allowed(name, limits)
                     if deny:
-                        tool_messages.append({"role": "tool", "tool_call_id": nc["id"], "content": deny})
-                        yield {"event": "tool_end", "tool": name, "arguments": args, "ok": False, "output": deny}
+                        tool_messages.append({"role": "tool", "tool_call_id": call_id, "content": deny})
+                        yield {"event": "tool_end", "tool": name, "arguments": args,
+                               "tool_call_id": call_id, "ok": False, "output": deny}
                         continue
                     is_stop = name == STOP_TOOL
                     if not is_stop:
                         if total_calls >= max_total:
                             msg = "已达到本会话工具调用总上限 {0} 次，停止调用并给出总结。".format(max_total)
-                            tool_messages.append({"role": "tool", "tool_call_id": nc["id"], "content": msg})
-                            yield {"event": "tool_end", "tool": name, "arguments": args, "ok": False, "output": msg}
+                            tool_messages.append({"role": "tool", "tool_call_id": call_id, "content": msg})
+                            yield {"event": "tool_end", "tool": name, "arguments": args,
+                                   "tool_call_id": call_id, "ok": False, "output": msg}
                             continue
                         if round_calls >= max_per_round:
                             msg = "本轮工具调用次数已达上限 {0} 次。".format(max_per_round)
-                            tool_messages.append({"role": "tool", "tool_call_id": nc["id"], "content": msg})
-                            yield {"event": "tool_end", "tool": name, "arguments": args, "ok": False, "output": msg}
+                            tool_messages.append({"role": "tool", "tool_call_id": call_id, "content": msg})
+                            yield {"event": "tool_end", "tool": name, "arguments": args,
+                                   "tool_call_id": call_id, "ok": False, "output": msg}
                             continue
                         total_calls += 1
                         round_calls += 1
-                    yield {"event": "tool_start", "tool": name, "arguments": args, "thought": "", "tool_call_id": nc["id"]}
                     outcome = await _dispatch(name, args)
                     outcome = dict(outcome)
                     outcome["tool"] = name
@@ -381,12 +579,25 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                         "event": "tool_end",
                         "tool": name,
                         "arguments": args,
+                        "tool_call_id": call_id,
                         "ok": bool(outcome.get("ok", True)),
                         "output": str(outcome.get("output", ""))[:20000],
                     }
                     yield {"event": "changes", "changes": collector.snapshot()}
                     tool_messages.append(_tool_message(
-                        nc["id"], outcome.get("output", ""), outcome.get("images") or []))
+                        call_id, outcome.get("output", ""), outcome.get("images") or []))
+
+                    # load_tools: 按需把已加载工具加入本轮后续可用的 function schemas
+                    if name == "load_tools":
+                        for tname in (outcome.get("loaded_tools") or []):
+                            tname = str(tname).strip()
+                            item = all_enabled_tools_by_name.get(tname)
+                            if not item or tname in dynamic_tool_names:
+                                continue
+                            tools.append(function_tools.tool_to_function(item))
+                            enabled_tool_names.add(tname)
+                            dynamic_tool_names.add(tname)
+
                     if outcome.get("stop_task"):
                         stopped = True
                         stop_detail = str(args.get("reason") or outcome.get("reason") or "").strip()
@@ -420,17 +631,18 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
             results = []
 
             # 形似工具调用但 JSON 非法：回灌错误，让模型修正后重试
-            for seg in broken:
+            for seg_index, seg in enumerate(broken):
                 name = seg.get("tool") or "(未识别)"
                 output = "{0}\n\n{1}".format(seg["error"], PARSE_ERROR_GUIDE)
+                call_id = "parse_{0}_{1}".format(round_index, seg_index)
                 results.append({"tool": name, "arguments": {}, "ok": False,
                                 "output": output, "parse_error": True})
                 yield {"event": "tool_start", "tool": name, "arguments": {},
-                       "thought": "JSON 解析失败，未执行"}
+                       "thought": "JSON 解析失败，未执行", "tool_call_id": call_id}
                 yield {"event": "parse_error", "tool": name, "error": seg["error"],
-                       "raw": seg["raw"][:2000]}
-                yield {"event": "tool_end", "tool": name, "arguments": {}, "ok": False,
-                       "output": output}
+                       "raw": seg["raw"][:2000], "tool_call_id": call_id}
+                yield {"event": "tool_end", "tool": name, "arguments": {},
+                       "tool_call_id": call_id, "ok": False, "output": output}
 
             parse_streak = parse_streak + 1 if (broken and not inline_calls) else 0
             if parse_streak >= PARSE_RETRY_LIMIT:
@@ -441,29 +653,34 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
 
             round_calls = 0
             stopped = False
-            for call in inline_calls:
+            for call_index, call in enumerate(inline_calls):
                 name = call["tool"]
                 args = call["arguments"]
+                call_id = "inline_{0}_{1}".format(round_index, call_index)
+                yield {"event": "tool_start", "tool": name, "arguments": args,
+                       "thought": call.get("thought", ""), "tool_call_id": call_id}
                 deny = _check_allowed(name, limits)
                 if deny:
                     results.append({"tool": name, "arguments": args, "ok": False, "output": deny})
-                    yield {"event": "tool_end", "tool": name, "arguments": args, "ok": False, "output": deny}
+                    yield {"event": "tool_end", "tool": name, "arguments": args,
+                           "tool_call_id": call_id, "ok": False, "output": deny}
                     continue
                 is_stop = name == STOP_TOOL
                 if not is_stop:
                     if total_calls >= max_total:
                         msg = "已达到本会话工具调用总上限 {0} 次，停止调用并给出总结。".format(max_total)
                         results.append({"tool": name, "arguments": args, "ok": False, "output": msg})
-                        yield {"event": "tool_end", "tool": name, "arguments": args, "ok": False, "output": msg}
+                        yield {"event": "tool_end", "tool": name, "arguments": args,
+                               "tool_call_id": call_id, "ok": False, "output": msg}
                         continue
                     if round_calls >= max_per_round:
                         msg = "本轮工具调用次数已达上限 {0} 次。".format(max_per_round)
                         results.append({"tool": name, "arguments": args, "ok": False, "output": msg})
-                        yield {"event": "tool_end", "tool": name, "arguments": args, "ok": False, "output": msg}
+                        yield {"event": "tool_end", "tool": name, "arguments": args,
+                               "tool_call_id": call_id, "ok": False, "output": msg}
                         continue
                     total_calls += 1
                     round_calls += 1
-                yield {"event": "tool_start", "tool": name, "arguments": args, "thought": call.get("thought", "")}
                 outcome = await _dispatch(name, args)
                 outcome = dict(outcome)
                 outcome["tool"] = name
@@ -484,10 +701,22 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                     "event": "tool_end",
                     "tool": name,
                     "arguments": args,
+                    "tool_call_id": call_id,
                     "ok": bool(outcome.get("ok", True)),
                     "output": str(outcome.get("output", ""))[:20000],
                 }
                 yield {"event": "changes", "changes": collector.snapshot()}
+
+                if name == "load_tools":
+                    for tname in (outcome.get("loaded_tools") or []):
+                        tname = str(tname).strip()
+                        item = all_enabled_tools_by_name.get(tname)
+                        if not item or tname in dynamic_tool_names:
+                            continue
+                        tools.append(function_tools.tool_to_function(item))
+                        enabled_tool_names.add(tname)
+                        dynamic_tool_names.add(tname)
+
                 if outcome.get("stop_task"):
                     stopped = True
                     stop_detail = str(args.get("reason") or outcome.get("reason") or "").strip()
@@ -511,6 +740,7 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
         "event": "end",
         "reason": stop_reason,
         "detail": stop_detail,
+        "model": chosen_model,
         "calls": total_calls,
         "changes": collector.snapshot(),
         "elapsed_ms": int((time.time() - started) * 1000),

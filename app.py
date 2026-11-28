@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import secrets
@@ -18,11 +19,13 @@ from fastapi.staticfiles import StaticFiles
 import ai_client
 import config
 import conversation_store
+import daemon
 import interaction
 import mcp_manager
 import prompt_builder
 import skill_loader
 import ws_server
+import agent_runtime  # noqa: F401  # /api/chat 旧 SSE 端点会用到
 from tools import loader as tool_loader
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -61,6 +64,10 @@ def _new_token() -> str:
 
 
 def _valid_session(token: str) -> bool:
+    # 守护进程凭据：CLI 作为本地客户端连接时使用，与 Web 登录会话并存
+    local_token = daemon.read_token()
+    if token and local_token and hmac.compare_digest(token, local_token):
+        return True
     info = _sessions.get(token)
     if not info:
         return False
@@ -167,13 +174,12 @@ async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
     server_patch = (payload or {}).get("server")
     if isinstance(server_patch, dict) and "workspace" in server_patch:
         raw = str(server_patch.get("workspace") or ".").strip() or "."
-        target = config.resolve_workspace(raw)
         try:
-            target.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise HTTPException(status_code=400, detail=f"工作区路径不可用：{exc}")
+            target = config.resolve_workspace(raw)
+        except config.WorkspaceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         if not target.is_dir():
-            raise HTTPException(status_code=400, detail="工作区路径不是目录")
+            raise HTTPException(status_code=400, detail=f"工作区目录不存在：{target}")
         server_patch["workspace"] = raw
 
     def _mutate(cfg):
@@ -283,6 +289,9 @@ async def api_fetch_models(pid: str, request: Request, payload: Annotated[dict, 
                     item["api_key"] = provider["api_key"]
                 item["models"] = models
                 item["models_updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                if not item.get("fallback_custom"):
+                    item["fallback_models"] = ai_client.text_model_ids(models, item)
+                    item["fallback_initialized"] = True
 
     config.update(_mutate)
     return {"ok": True, "models": models, "count": len(models)}
@@ -391,6 +400,73 @@ async def api_set_model_type(pid: str, request: Request, payload: dict = Body(..
 
     config.update(_mutate)
     return {"ok": True, "model": model, "type": mtype or ai_client.detect_model_type(model)}
+
+
+@app.post("/api/providers/{pid}/models/classify")
+async def api_classify_models(pid: str, request: Request,
+                              payload: Annotated[dict, Body(default_factory=dict)]):
+    """把模型名交给 AI 判定类型（不确定不输出），结果缓存到本地并刷新模型类型。"""
+    require_auth(request)
+    provider = dict(_find_provider(pid))
+    incoming = payload.get("models")
+    if not isinstance(incoming, list):
+        incoming = provider.get("models") or []
+    ids = [str(m.get("id") if isinstance(m, dict) else m or "").strip() for m in incoming]
+    ids = [mid for mid in ids if mid]
+    if not ids:
+        raise HTTPException(status_code=400, detail="请先获取模型列表")
+    try:
+        classified = await ai_client.classify_model_types(
+            provider, ids, cache_model=str(payload.get("cache_model") or "").strip(),
+            force=bool(payload.get("force")))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _mutate(cfg):
+        for item in cfg["providers"]:
+            if item.get("id") == pid:
+                overrides = item.get("model_type_overrides") or {}
+                for m in item.get("models") or []:
+                    mid = m.get("id")
+                    if mid in classified and mid not in overrides:
+                        m["type"] = classified[mid]
+                if classified and not item.get("fallback_custom"):
+                    item["fallback_models"] = ai_client.text_model_ids(
+                        item.get("models") or [], item)
+                    item["fallback_initialized"] = True
+
+    config.update(_mutate)
+    return {"ok": True, "classified": classified, "count": len(classified),
+            "models": _find_provider(pid).get("models", [])}
+
+
+@app.put("/api/providers/{pid}/fallback-models")
+async def api_set_fallback_models(pid: str, request: Request, payload: dict = Body(...)):
+    """保存故障切换列表：仅改 fallback_models，不影响模型总列表或默认模型。"""
+    require_auth(request)
+    provider = _find_provider(pid)
+    if payload.get("refill"):
+        ordered = ai_client.text_model_ids(provider.get("models") or [], provider)
+    else:
+        incoming = payload.get("models")
+        if not isinstance(incoming, list):
+            raise HTTPException(status_code=400, detail="models 必须是数组")
+        ordered = []
+        for item in incoming:
+            mid = str(item if isinstance(item, str) else
+                      (item.get("id") if isinstance(item, dict) else "") or "").strip()
+            if mid and mid not in ordered:
+                ordered.append(mid)
+
+    def _mutate(cfg):
+        for item in cfg["providers"]:
+            if item.get("id") == pid:
+                item["fallback_models"] = ordered
+                item["fallback_initialized"] = True
+                item["fallback_custom"] = not bool(payload.get("refill"))
+
+    config.update(_mutate)
+    return {"ok": True, "models": ordered}
 
 
 @app.get("/api/models")
@@ -683,6 +759,9 @@ async def api_chat(request: Request, payload: Annotated[dict, Body()]):
     model = str(payload.get("model", "") or "")
     workspace = str(payload.get("workspace", "") or "").strip()
 
+    # 极简模式：提示词 ≤15 字，只暴露终端执行工具，每轮最多 1 次调用，不加载技能
+    mode = "minimal" if str(payload.get("mode", "") or "").strip().lower() == "minimal" else ""
+
     # 技能：前端用 $ 指定时为字符串列表；未指定为 None（交给 skill_selector 自动选择）
     raw_skills = payload.get("skills")
     if raw_skills is None:
@@ -694,18 +773,17 @@ async def api_chat(request: Request, payload: Annotated[dict, Body()]):
     else:
         skills_param = None
     if workspace:
-        ws_path = config.resolve_workspace(workspace)
         try:
-            ws_path.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise HTTPException(status_code=400, detail=f"工作区不可用：{exc}")
+            ws_path = config.resolve_workspace(workspace)
+        except config.WorkspaceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         if not ws_path.is_dir():
-            raise HTTPException(status_code=400, detail="工作区路径不是目录，请填写目录路径")
+            raise HTTPException(status_code=400, detail=f"工作区目录不存在：{ws_path}")
 
     async def event_stream():
         try:
             with config.use_workspace(workspace):
-                async for event in agent_runtime.run_chat(message, history, provider_id, model, skill_names=skills_param):
+                async for event in agent_runtime.run_chat(message, history, provider_id, model, skill_names=skills_param, mode=mode):
                     yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
         except Exception as exc:  # noqa: BLE001
             yield "data: " + json.dumps({"event": "error", "message": str(exc)}, ensure_ascii=False) + "\n\n"
@@ -776,39 +854,38 @@ async def api_create_conversation(request: Request, payload: Annotated[dict, Bod
     cid = str(payload.get("id") or secrets.token_hex(8))
     title = str(payload.get("title", "新对话")).strip() or "新对话"
     workspace = str(payload.get("workspace", "") or "").strip()
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    conv = {
-        "id": cid,
-        "title": title,
-        "workspace": workspace,
-        "created_at": stamp,
-        "updated_at": stamp,
-        "messages": [],
-    }
-    _conv_path(cid).write_text(json.dumps(conv, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        conv = conversation_store.create(cid=cid, title=title, workspace=workspace)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return {"conversation": conv}
 
 
 @app.get("/api/conversations/{cid}")
 async def api_get_conversation(cid: str, request: Request):
     require_auth(request)
-    path = _conv_path(cid)
-    if not path.exists():
+    conv = conversation_store.get(cid)
+    if conv is None:
         raise HTTPException(status_code=404, detail="对话不存在")
-    return {"conversation": json.loads(path.read_text(encoding="utf-8"))}
+    return {"conversation": conv}
 
 
 @app.put("/api/conversations/{cid}")
 async def api_update_conversation(cid: str, request: Request, payload: Annotated[dict, Body()]):
     require_auth(request)
-    path = _conv_path(cid)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="对话不存在")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    changes: dict = {}
     if "title" in payload:
-        data["title"] = str(payload["title"]).strip() or data.get("title", "新对话")
+        changes["title"] = str(payload["title"]).strip()
     if "workspace" in payload:
-        data["workspace"] = str(payload.get("workspace") or "").strip()
+        ws_val = str(payload.get("workspace") or "").strip()
+        if ws_val:
+            try:
+                ws_resolved = config.resolve_workspace(ws_val)
+            except config.WorkspaceError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            if not ws_resolved.is_dir():
+                raise HTTPException(status_code=400, detail=f"对话工作区目录不存在：{ws_resolved}")
+        changes["workspace"] = ws_val
     if "messages" in payload:
         # 支持完整消息结构：保留 tool_calls、tool_result 等字段
         new_msgs = []
@@ -824,18 +901,20 @@ async def api_update_conversation(cid: str, request: Request, payload: Annotated
             if "tool_results" in m and m["tool_results"]:
                 entry["tool_results"] = m["tool_results"]
             new_msgs.append(entry)
-        data["messages"] = new_msgs
-    data["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        changes["messages"] = new_msgs
+    try:
+        data = conversation_store.update(cid, **changes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if data is None:
+        raise HTTPException(status_code=404, detail="对话不存在")
     return {"conversation": data}
 
 
 @app.delete("/api/conversations/{cid}")
 async def api_delete_conversation(cid: str, request: Request):
     require_auth(request)
-    path = _conv_path(cid)
-    if path.exists():
-        path.unlink()
+    conversation_store.delete(cid)
     return {"ok": True}
 
 
@@ -865,12 +944,19 @@ async def ws_endpoint(websocket: WebSocket):
 # 页面
 # --------------------------------------------------------------------------- #
 
+# 页面与静态资源都禁止缓存，避免浏览器拿到旧版 HTML 后与新版 JS 不匹配
+# （例如旧版 chat.html 没有 minimalMode 复选框，导致 JS 读取 null.checked 报错）。
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
 class _NoCacheStatic(StaticFiles):
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
+        response.headers.update(NO_CACHE_HEADERS)
         return response
 
 
@@ -880,17 +966,17 @@ if WEB_DIR.exists():
 
 @app.get("/")
 async def index():
-    return FileResponse(str(WEB_DIR / "index.html"))
+    return FileResponse(str(WEB_DIR / "index.html"), headers=NO_CACHE_HEADERS)
 
 
 @app.get("/chat")
 async def chat_page():
-    return FileResponse(str(WEB_DIR / "chat.html"))
+    return FileResponse(str(WEB_DIR / "chat.html"), headers=NO_CACHE_HEADERS)
 
 
 @app.get("/settings")
 async def settings_page():
-    return FileResponse(str(WEB_DIR / "settings.html"))
+    return FileResponse(str(WEB_DIR / "settings.html"), headers=NO_CACHE_HEADERS)
 
 
 # --------------------------------------------------------------------------- #
@@ -902,6 +988,8 @@ async def settings_page():
 async def on_startup():
     # 对话目录
     CHAT_DIR.mkdir(parents=True, exist_ok=True)
+    # 本地 CLI 凭据（守护进程与 CLI 共用）
+    daemon.ensure_token()
     # 配置监听
     config.start_watcher()
     # 工具扫描

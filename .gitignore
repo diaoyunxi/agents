@@ -6,9 +6,12 @@ venv/
 *.log
 config.json
 chat/
-# 运行时产物：登录会话与自更新结果
+# 运行时产物：登录会话与自更新结果、AI 模型分类本地缓存
 .sessions.json
+.daemon.pid
+.daemon_token
 .updater_result.json
+.model_type_cache.json
 # 反向代理拉取的第三方参考项目（只读参考，不纳入版本库）
 _ref_*/
 .plan/
@@ -19,6 +22,7 @@ _verify_real_backoff.py
 test_429_backoff.py
 test_tool_history_persistence.py
 # 本地运行时数据与知识库，默认不提交
+tmp/
 .audit/
 .context/
 .kb/

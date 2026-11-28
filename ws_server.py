@@ -107,7 +107,7 @@ class ChatTaskManager:
 
     async def start(self, conversation_id: str, message: str, history: list,
                     provider_id: str = "", model: str = "", workspace: str = "",
-                    skills: list | None = None) -> str:
+                    skills: list | None = None, mode: str = "") -> str:
         """启动对话任务（后台运行），返回 session_id。"""
         async with self._lock:
             if conversation_id in self._tasks:
@@ -118,7 +118,7 @@ class ChatTaskManager:
         session_id = uuid.uuid4().hex[:12]
         task = asyncio.create_task(
             self._run(conversation_id, session_id, message, history,
-                      provider_id, model, workspace, skills)
+                      provider_id, model, workspace, skills, mode)
         )
         async with self._lock:
             self._tasks[conversation_id] = task
@@ -171,14 +171,36 @@ class ChatTaskManager:
 
     async def _run(self, conversation_id: str, session_id: str, message: str,
                    history: list, provider_id: str, model: str,
-                   workspace: str, skills: list | None) -> None:
+                   workspace: str, skills: list | None, mode: str = "") -> None:
         """后台运行 agent_runtime.run_chat，每个事件入缓冲并广播。"""
+        assistant_parts: list[str] = []
+        tool_calls: list[dict] = []
+        tool_results: list[dict] = []
+
+        def _flush(reason: str = "") -> None:
+            """把已收集的 assistant 片段写入会话（正常结束 / 被停止都会调用）。"""
+            nonlocal assistant_parts, tool_calls, tool_results
+            if not (assistant_parts or tool_calls or tool_results):
+                return
+            content = "".join(assistant_parts)
+            if reason == "cancelled" and content:
+                content += "\n\n（任务已停止，以上为中断前生成的部分）"
+            msg: dict = {"role": "assistant", "content": content}
+            if tool_calls:
+                msg["tool_calls"] = tool_calls
+            if tool_results:
+                msg["tool_results"] = tool_results
+            conversation_store.append_message(
+                conversation_id, msg, title=message[:24] or "新对话")
+            assistant_parts, tool_calls, tool_results = [], [], []
+
         try:
-            conv = conversation_store.get(conversation_id) or conversation_store.create(
-                cid=conversation_id, workspace=workspace)
-            # 追加用户消息
-            conv.setdefault("messages", []).append({"role": "user", "content": message})
-            conversation_store.save(conv)
+            if not conversation_store.get(conversation_id):
+                conversation_store.create(
+                    cid=conversation_id, title=message[:24] or "新对话", workspace=workspace)
+            # 追加用户消息（锁内读-改-写，避免和其他进程互相覆盖）
+            conversation_store.append_message(
+                conversation_id, {"role": "user", "content": message})
 
             # 发 start 事件
             start_event = {
@@ -189,52 +211,48 @@ class ChatTaskManager:
             }
             await self._emit(conversation_id, start_event)
 
-            assistant_parts: list[str] = []
-            tool_calls: list[dict] = []
-            tool_results: list[dict] = []
+            with config.use_workspace(workspace):
+                async for event in agent_runtime.run_chat(
+                    message, history, provider_id, model, skill_names=skills, mode=mode,
+                ):
+                    # 给事件附加元数据
+                    event = dict(event)
+                    event.setdefault("conversation_id", conversation_id)
+                    event.setdefault("ts", int(time.time()))
+                    await self._emit(conversation_id, event)
 
-            async for event in agent_runtime.run_chat(
-                message, history, provider_id, model, skill_names=skills,
-            ):
-                # 给事件附加元数据
-                event = dict(event)
-                event.setdefault("conversation_id", conversation_id)
-                event.setdefault("ts", int(time.time()))
-                await self._emit(conversation_id, event)
-
-                # 收集 assistant 消息内容
-                if event.get("event") == "message":
-                    text = (event.get("segments") or [{}])[0].get("content", "")
-                    assistant_parts.append(event.get("raw", ""))
-                if event.get("event") == "tool_start":
-                    tool_calls.append({
-                        "id": event.get("tool_call_id"),
-                        "name": event.get("tool"),
-                        "arguments": event.get("arguments") or {},
-                    })
-                if event.get("event") == "tool_end":
-                    tool_results.append({
-                        "tool_call_id": event.get("tool_call_id"),
-                        "tool": event.get("tool"),
-                        "output": event.get("output", ""),
-                        "ok": event.get("ok", False),
-                    })
-                if event.get("event") == "end":
-                    # 保存 assistant 消息
-                    content = "".join(assistant_parts)
-                    msg = {"role": "assistant", "content": content}
-                    if tool_calls:
-                        msg["tool_calls"] = tool_calls
-                    if tool_results:
-                        msg["tool_results"] = tool_results
-                    conv = conversation_store.get(conversation_id) or conv
-                    conv.setdefault("messages", []).append(msg)
-                    if not conv.get("title") or conv["title"] == "新对话":
-                        conv["title"] = (message[:24] or "新对话")
-                    conversation_store.save(conv)
-                    assistant_parts, tool_calls, tool_results = [], [], []
+                    # 收集 assistant 消息内容
+                    if event.get("event") == "message":
+                        assistant_parts.append(event.get("raw", ""))
+                    if event.get("event") == "tool_start":
+                        call_id = str(event.get("tool_call_id") or "")
+                        if not call_id:
+                            call_id = "auto_{0}_{1}".format(len(tool_calls), event.get("ts", 0))
+                        tool_calls.append({
+                            "id": call_id,
+                            "name": event.get("tool"),
+                            "arguments": event.get("arguments") or {},
+                        })
+                    if event.get("event") == "tool_end":
+                        call_id = str(event.get("tool_call_id") or "")
+                        if call_id and not any(c.get("id") == call_id for c in tool_calls):
+                            # 拒绝/超限等提前返回只发了 tool_end，补一条 tool_call 保证可配对
+                            tool_calls.append({
+                                "id": call_id,
+                                "name": event.get("tool"),
+                                "arguments": event.get("arguments") or {},
+                            })
+                        tool_results.append({
+                            "tool_call_id": call_id or None,
+                            "tool": event.get("tool"),
+                            "output": event.get("output", ""),
+                            "ok": event.get("ok", False),
+                        })
+                    if event.get("event") == "end":
+                        _flush()
 
         except asyncio.CancelledError:
+            _flush("cancelled")
             async with self._lock:
                 info = self._running.get(conversation_id, {})
                 info["status"] = "cancelled"
@@ -248,6 +266,7 @@ class ChatTaskManager:
             await self._emit(conversation_id, cancel_event)
             raise
         except Exception as exc:  # noqa: BLE001
+            _flush("error")
             error_event = {
                 "event": "error",
                 "conversation_id": conversation_id,
@@ -283,6 +302,25 @@ class ChatTaskManager:
 # --------------------------------------------------------------------------- #
 # 操作分发器
 # --------------------------------------------------------------------------- #
+
+
+def _seed_fallback_models(cfg: dict) -> None:
+    """首次拿到模型列表时，自动把全部文本模型填入故障切换列表（不改动总列表）。"""
+    for provider in cfg.get("providers", []) or []:
+        if provider.get("fallback_initialized") or provider.get("fallback_models"):
+            continue
+        if not provider.get("models"):
+            continue
+        provider["fallback_models"] = ai_client.text_model_ids(
+            provider.get("models") or [], provider)
+        provider["fallback_initialized"] = True
+
+
+def _needs_fallback_seed(cfg: dict) -> bool:
+    return any(
+        p.get("models") and not p.get("fallback_initialized") and not p.get("fallback_models")
+        for p in (cfg.get("providers", []) or [])
+    )
 
 
 class OperationDispatcher:
@@ -360,13 +398,12 @@ class OperationDispatcher:
         server_patch = payload.get("server")
         if isinstance(server_patch, dict) and "workspace" in server_patch:
             raw = str(server_patch.get("workspace") or ".").strip() or "."
-            target = config.resolve_workspace(raw)
             try:
-                target.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                raise ValueError(f"工作区路径不可用：{exc}")
+                target = config.resolve_workspace(raw)
+            except config.WorkspaceError as exc:
+                raise ValueError(str(exc))
             if not target.is_dir():
-                raise ValueError("工作区路径不是目录")
+                raise ValueError(f"工作区目录不存在：{target}")
             server_patch["workspace"] = raw
 
         def _mutate(cfg):
@@ -388,6 +425,8 @@ class OperationDispatcher:
         return {"config": config.load(force=True)}
 
     def _providers_list(self, conn: "Connection", data: dict) -> dict:
+        if _needs_fallback_seed(config.load()):
+            config.update(_seed_fallback_models)
         items = config.public_config().get("providers", [])
         return {"providers": items, "active": config.get("ai.active_provider_id", ""),
                 "model": config.get("ai.active_model", "")}
@@ -456,6 +495,10 @@ class OperationDispatcher:
                         item["api_key"] = provider["api_key"]
                     item["models"] = models
                     item["models_updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    # 自动填充的列表随新模型列表同步；用户手动编辑过的列表保持不变
+                    if not item.get("fallback_custom"):
+                        item["fallback_models"] = ai_client.text_model_ids(models, item)
+                        item["fallback_initialized"] = True
 
         config.update(_mutate)
         return {"models": models, "count": len(models)}
@@ -542,6 +585,70 @@ class OperationDispatcher:
 
         config.update(_mutate)
         return {"model": model, "type": mtype or ai_client.detect_model_type(model)}
+
+    async def _providers_classify_models(self, conn: "Connection", data: dict) -> dict:
+        """把模型名交给 AI 判定类型，结果写入本地缓存并刷新模型列表显示。"""
+        pid = str(data.get("pid", ""))
+        provider = self._find_provider(pid)
+        incoming = data.get("models")
+        if not isinstance(incoming, list):
+            incoming = provider.get("models") or []
+        ids = [str(m.get("id") if isinstance(m, dict) else m or "").strip() for m in incoming]
+        ids = [mid for mid in ids if mid]
+        if not ids:
+            raise ValueError("请先获取模型列表")
+        try:
+            classified = await ai_client.classify_model_types(
+                provider, ids, cache_model=str(data.get("cache_model") or "").strip(),
+                force=bool(data.get("force")))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(str(exc)) from exc
+
+        def _mutate(cfg):
+            for item in cfg["providers"]:
+                if item.get("id") == pid:
+                    overrides = item.get("model_type_overrides") or {}
+                    for m in item.get("models") or []:
+                        mid = m.get("id")
+                        if mid in classified and mid not in overrides:
+                            m["type"] = classified[mid]
+                    if classified and not item.get("fallback_custom"):
+                        item["fallback_models"] = ai_client.text_model_ids(
+                            item.get("models") or [], item)
+                        item["fallback_initialized"] = True
+
+        config.update(_mutate)
+        provider2 = self._find_provider(pid)
+        return {"classified": classified, "count": len(classified),
+                "models": provider2.get("models", [])}
+
+    def _providers_fallback_models(self, conn: "Connection", data: dict) -> dict:
+        """保存故障切换列表（只改 fallback_models，不触碰模型总列表与默认模型）。"""
+        pid = str(data.get("pid", ""))
+        provider = self._find_provider(pid)
+        if data.get("refill"):
+            ordered = ai_client.text_model_ids(provider.get("models") or [], provider)
+        else:
+            incoming = data.get("models")
+            if not isinstance(incoming, list):
+                raise ValueError("models 必须是数组")
+            ordered = []
+            for item in incoming:
+                mid = str(item if isinstance(item, str) else
+                          (item.get("id") if isinstance(item, dict) else "") or "").strip()
+                if mid and mid not in ordered:
+                    ordered.append(mid)
+
+        def _mutate(cfg):
+            for item in cfg["providers"]:
+                if item.get("id") == pid:
+                    item["fallback_models"] = ordered
+                    item["fallback_initialized"] = True
+                    # 手动增删/排序后不再被自动填充覆盖；「重新填充」恢复自动同步
+                    item["fallback_custom"] = not bool(data.get("refill"))
+
+        config.update(_mutate)
+        return {"models": ordered}
 
     def _models_get(self, conn: "Connection", data: dict) -> dict:
         pid = data.get("provider_id") or config.get("ai.active_provider_id", "")
@@ -748,11 +855,14 @@ class OperationDispatcher:
         message = str(data.get("message", "")).strip()
         if not message:
             raise ValueError("消息不能为空")
-        conversation_id = str(data.get("conversation_id", "") or conversation_store.create()["id"])
+        conversation_id = str(data.get("conversation_id", "") or "")
         history = data.get("history") or []
         provider_id = str(data.get("provider_id", "") or "")
         model = str(data.get("model", "") or "")
         workspace = str(data.get("workspace", "") or "").strip()
+
+        # 极简模式：提示词 ≤15 字，只暴露终端执行工具，每轮最多 1 次调用，不加载技能
+        mode = "minimal" if str(data.get("mode", "") or "").strip().lower() == "minimal" else ""
 
         raw_skills = data.get("skills")
         if raw_skills is None:
@@ -765,22 +875,28 @@ class OperationDispatcher:
             skills_param = None
 
         if workspace:
-            ws_path = config.resolve_workspace(workspace)
             try:
-                ws_path.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                raise ValueError(f"工作区不可用：{exc}")
+                ws_path = config.resolve_workspace(workspace)
+            except config.WorkspaceError as exc:
+                raise ValueError(str(exc))
             if not ws_path.is_dir():
-                raise ValueError("工作区路径不是目录")
+                raise ValueError(f"工作区目录不存在：{ws_path}")
+
+        # 自动新建的对话要把工作区写进元数据，_run 才能据此隔离任务上下文
+        if not conversation_id:
+            conversation_id = conversation_store.create(
+                title=message[:24] or "新对话", workspace=workspace)["id"]
 
         # 历史消息由后端提供（从 conversation 加载），不再依赖前端传入
         conv = conversation_store.get(conversation_id)
         if conv:
-            history = conv.get("messages", [])[:-1]  # 排除刚追加的 user 消息（_run 里会追加）
+            # _run 会把当前 user 消息写入会话存储；此处传给运行时的是已有历史，
+            # 当前 user_input 由 agent_runtime.build_messages_from_history 追加。
+            history = conv.get("messages", [])
 
         session_id = await self._tm.start(
             conversation_id, message, history,
-            provider_id, model, workspace, skills_param,
+            provider_id, model, workspace, skills_param, mode,
         )
         return {"session_id": session_id, "conversation_id": conversation_id}
 
@@ -788,6 +904,41 @@ class OperationDispatcher:
         conversation_id = str(data.get("conversation_id", ""))
         ok = await self._tm.stop(conversation_id)
         return {"stopped": ok}
+
+    def _chat_attach(self, conn: "Connection", data: dict) -> dict:
+        """附加到运行中的任务：回放缓冲事件 + 挂起问题 + 运行状态。
+
+        用于 CLI/WebUI 重新进入后接管正在执行的对话。连接从未断开（重新打开
+        页面/CLI）时收不到 resync 回放，attach 是此时唯一的回放入口；断开重连
+        场景下也可与 resync 互补。缓冲在任务结束时清理，已完成对话的历史由
+        conversation_store 返回。
+        """
+        conversation_id = str(data.get("conversation_id", ""))
+        if not conversation_id:
+            raise ValueError("conversation_id 必填")
+        running = self._tm.running_states()
+        events = self._tm.buffered_events(conversation_id)
+        events.sort(key=lambda e: e.get("seq") or 0)
+        still_running = self._tm.is_running(conversation_id) or conversation_id in running
+
+        # interaction 的挂起问题是进程级的；用回放事件标出所属会话，
+        # 让客户端只恢复当前会话的问题，避免误答其它对话的提问。
+        question_cids = {}
+        for event in events:
+            qid = str((event.get("question") or {}).get("id") or "")
+            if qid and event.get("conversation_id"):
+                question_cids[qid] = event["conversation_id"]
+        pending = interaction.pending_questions()
+        for item in pending:
+            item["conversation_id"] = question_cids.get(str(item.get("id") or ""), "")
+
+        return {
+            "running": still_running,
+            "events": events,
+            "running_tasks": running,
+            "pending_questions": pending,
+            "conversation": conversation_store.get(conversation_id),
+        }
 
     def _question_answer(self, conn: "Connection", data: dict) -> dict:
         qid = str(data.get("qid", ""))
@@ -818,7 +969,11 @@ class OperationDispatcher:
         return {"answer": answer}
 
     def _conversations_list(self, conn: "Connection", data: dict) -> dict:
-        return {"conversations": conversation_store.list_conversations()}
+        running = self._tm.running_states()
+        return {
+            "conversations": conversation_store.list_conversations(),
+            "running": running,
+        }
 
     def _conversations_get(self, conn: "Connection", data: dict) -> dict:
         cid = str(data.get("cid", ""))
@@ -842,7 +997,7 @@ class OperationDispatcher:
         if "title" in data:
             conv["title"] = data["title"]
         if "workspace" in data:
-            conv["workspace"] = data["workspace"]
+            conv["workspace"] = str(data.get("workspace") or "").strip()
         if "messages" in data:
             conv["messages"] = data["messages"]
         conv = conversation_store.save(conv)
@@ -898,6 +1053,8 @@ class OperationDispatcher:
         "providers.invoke": None,
         "providers.select": None,
         "providers.model_type": None,
+        "providers.classify_models": None,
+        "providers.fallback_models": None,
         "models.get": None,
         "tools.list": None,
         "tools.refresh": None,
@@ -918,6 +1075,7 @@ class OperationDispatcher:
         "file.read": None,
         "chat.send": None,
         "chat.stop": None,
+        "chat.attach": None,
         "question.answer": None,
         "conversations.list": None,
         "conversations.get": None,
@@ -947,6 +1105,8 @@ class OperationDispatcher:
             "providers.invoke": self._providers_invoke,
             "providers.select": self._providers_select,
             "providers.model_type": self._providers_model_type,
+            "providers.classify_models": self._providers_classify_models,
+            "providers.fallback_models": self._providers_fallback_models,
             "models.get": self._models_get,
             "tools.list": self._tools_list,
             "tools.refresh": self._tools_refresh,
@@ -967,6 +1127,7 @@ class OperationDispatcher:
             "file.read": self._file_read,
             "chat.send": self._chat_send,
             "chat.stop": self._chat_stop,
+            "chat.attach": self._chat_attach,
             "question.answer": self._question_answer,
             "conversations.list": self._conversations_list,
             "conversations.get": self._conversations_get,
@@ -1067,13 +1228,28 @@ async def handle_connection(websocket: WebSocket,
             if op == "resync":
                 # 重连回放：发送缓冲事件 + 挂起问题 + 运行中任务状态
                 replay: dict = {}
-                last_event_id = str(frame.get("last_event_id", ""))
-                if last_event_id and task_manager:
-                    events = task_manager.buffered_events(last_event_id)
+                conv_id = str(frame.get("conversation_id") or frame.get("last_event_id") or "")
+                if task_manager:
+                    events = []
+                    if conv_id:
+                        events = task_manager.buffered_events(conv_id)
+                    else:
+                        # 前端未指定会话时回放所有仍在运行的任务
+                        for cid in list(task_manager.running_states()):
+                            events.extend(task_manager.buffered_events(cid))
+                        events.sort(key=lambda e: (e.get("ts") or 0, e.get("seq") or 0))
                     if events:
                         replay["events"] = events
                 if task_manager:
-                    replay["pending_questions"] = interaction.pending_questions()
+                    pending = interaction.pending_questions()
+                    question_cids = {}
+                    for event in events:
+                        qid = str((event.get("question") or {}).get("id") or "")
+                        if qid and event.get("conversation_id"):
+                            question_cids[qid] = event["conversation_id"]
+                    for item in pending:
+                        item["conversation_id"] = question_cids.get(str(item.get("id") or ""), "")
+                    replay["pending_questions"] = pending
                     replay["running_tasks"] = task_manager.running_states()
                 await conn.send_json({"op": "reconnect", **replay})
                 continue

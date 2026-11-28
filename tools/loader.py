@@ -22,6 +22,24 @@ from config import tools_dir
 _REGISTRY: dict[str, dict[str, Any]] = {}
 _BUILTIN_MODULES = {"tools.py", "__init__.py", "loader.py"}
 
+# 默认暴露给模型的常用工具。其余已启用工具需通过 load_tools 按需加载详情后再调用。
+DEFAULT_EXPOSED_TOOL_NAMES = [
+    "load_tools",
+    "tool_search",
+    "tool_list",
+    "tool_describe",
+    "read_file",
+    "write_to_file",
+    "replace_in_file",
+    "list_dir",
+    "search_file",
+    "search_content",
+    "execute_command",
+    "web_search",
+    "web_fetch",
+    "ask_followup_question",
+]
+
 
 class ToolError(Exception):
     """工具执行错误（会作为工具结果返回给模型）。"""
@@ -162,6 +180,23 @@ def list_enabled_tools() -> list[dict[str, Any]]:
     return [t for t in list_tools() if t.get("enabled", True)]
 
 
+def get_default_exposed_tool_names() -> list[str]:
+    """返回默认暴露给模型的工具名（只保留已启用且存在的工具）。"""
+    enabled = {t["name"] for t in list_enabled_tools()}
+    names = [n for n in DEFAULT_EXPOSED_TOOL_NAMES if n in enabled]
+    # 确保 load_tools 存在时始终暴露，避免模型无法发现其它工具
+    if "load_tools" in enabled and "load_tools" not in names:
+        names.insert(0, "load_tools")
+    return names
+
+
+def list_default_exposed_tools() -> list[dict[str, Any]]:
+    """默认暴露给模型的工具（常用工具 + load_tools）。"""
+    exposed = set(get_default_exposed_tool_names())
+    by_name = {t["name"]: t for t in list_enabled_tools()}
+    return [by_name[n] for n in get_default_exposed_tool_names() if n in by_name]
+
+
 def get_custom_config() -> dict[str, Any]:
     """读取 config.json 中的 custom 段，工具可据此自定义行为。"""
     import config
@@ -193,23 +228,43 @@ def _json_schema_to_text(schema: dict[str, Any], indent: int = 0) -> str:
 
 
 def build_prompt_section() -> str:
-    """把每个工具的 tools.md 拼成 system 提示词中的「可用工具」章节（自动跳过被停用的工具）。"""
+    """构建工具提示词：默认仅展开常用工具的完整文档，其余工具只给索引，需通过 load_tools 获取详情。"""
 
-    items = [item for item in registry().values() if is_tool_enabled(item["name"])]
-    if not items:
+    enabled = [item for item in registry().values() if is_tool_enabled(item["name"])]
+    if not enabled:
         return ""
-    chunks = []
-    for item in sorted(items, key=lambda x: x["name"]):
+    enabled = sorted(enabled, key=lambda x: x["name"])
+    exposed_names = set(get_default_exposed_tool_names())
+    exposed = [item for item in enabled if item["name"] in exposed_names]
+    indexed = [item for item in enabled if item["name"] not in exposed_names]
+
+    lines = [
+        "为控制系统提示词长度，默认只提供常用工具的完整文档。",
+        "当你需要使用未展开的工具时，先调用 `load_tools` 获取其参数 schema 和文档，再调用该工具。",
+        "",
+        "## 默认可用工具（完整文档）",
+    ]
+
+    for item in exposed:
         header = f"### 工具 `{item['name']}`"
         if item["description"]:
             header += f" —— {item['description']}"
         schema = _json_schema_to_text(item.get("parameters", {}), indent=0)
         body = item["doc"].strip()
-        # 若 tools.md 未描述参数，则自动附上签名参数列表
         if "参数" not in body and "Arguments" not in body:
             body = f"{body}\n\n参数:\n{schema}".strip()
-        chunks.append(f"{header}\n{body}")
-    return "\n\n".join(chunks)
+        lines.append("")
+        lines.append(header)
+        lines.append(body)
+
+    if indexed:
+        lines.append("")
+        lines.append("## 其它可用工具（按需用 load_tools 加载）")
+        for item in indexed:
+            desc = (item.get("description") or "").strip()
+            lines.append(f"- `{item['name']}`" + (f" — {desc}" if desc else ""))
+
+    return "\n".join(lines).strip()
 
 
 async def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
@@ -257,9 +312,16 @@ async def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, An
         return {"ok": False, "output": note}
 
     try:
-        result = run(**kwargs)
-        if inspect.isawaitable(result):
-            result = await result
+        if inspect.iscoroutinefunction(run):
+            result = await run(**kwargs)
+        else:
+            # 同步工具（如 execute_command、pip_install）可能长时间阻塞在
+            # subprocess.run / 网络请求上。放到线程池执行，避免占住守护进程的
+            # 事件循环：否则 WebSocket 的 keepalive ping 无人回应，CLI 会在
+            # ping_timeout 后误判断线。
+            result = await asyncio.to_thread(run, **kwargs)
+            if inspect.isawaitable(result):  # 兼容返回协程的非 async 函数
+                result = await result
     except ToolError as exc:
         return {"ok": False, "output": f"工具 `{name}` 执行失败: {exc}"}
     except TypeError as exc:

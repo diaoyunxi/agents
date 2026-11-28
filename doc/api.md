@@ -21,6 +21,8 @@ FastAPI 后端路由。除页面路由外，`/api/*` 需先通过 `/api/auth/log
 | DELETE | `/api/providers/{pid}` |
 | POST | `/api/providers/{pid}/models` |
 | POST | `/api/providers/{pid}/models/type`（手动覆盖模型类型，type 为空=恢复自动识别） |
+| POST | `/api/providers/{pid}/models/classify`（AI 判定模型类型并写入本地缓存；body 可选 `{models?, cache_model?, force?}`） |
+| PUT | `/api/providers/{pid}/fallback-models`（保存故障切换列表；body `{models}` 或 `{refill:true}`） |
 | POST | `/api/providers/{pid}/test`（可选带 `{model, model_type}` 做按类型的连通性探测） |
 | POST | `/api/providers/{pid}/select` |
 | POST | `/api/providers/{pid}/invoke`（按模型类型分发一次非流式推理） |

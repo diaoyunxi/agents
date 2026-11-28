@@ -1,20 +1,30 @@
 /* 登录 + 新手引导：通过 WebSocket 发送请求。 */
 
 let state = { step: 0, providerId: '', models: [], auth: null };
+let _authResult = false;
+
 
 async function boot() {
   let status = { authenticated: false, has_providers: false, active_model: '' };
-  // 尝试通过 WS 获取真实状态
-  try {
-    // ws.call 可能还未连接，延迟一点
-    await new Promise(r => setTimeout(r, 500));
-    const cfg = await ws.call('config.get');
-    const providers = cfg.providers || [];
-    status.authenticated = true;
-    status.has_providers = providers.length > 0;
-    status.active_model = cfg.ai && cfg.ai.active_model || '';
-  } catch (e) {
-    // WS 未认证或不可用，显示登录
+
+  // 等 WS 认证结果（有 token 时后端会返回 auth_result.ok）
+  await new Promise(function (resolve) {
+    let settled = false;
+    const finish = function () { if (!settled) { settled = true; resolve(); } };
+    if (_authResult || document.cookie.match(/agents_token=/)) finish();
+    else ws.on('auth_result', function (data) { _authResult = data.ok; finish(); });
+    setTimeout(finish, 1500); // 兜底超时
+  });
+
+  if (_authResult) {
+    try {
+      const cfg = await ws.call('config.get');
+      status.authenticated = true;
+      status.has_providers = (cfg.providers || []).length > 0;
+      status.active_model = cfg.ai && cfg.ai.active_model || '';
+    } catch (e) {
+      // config.get 失败则按未认证处理
+    }
   }
 
   if (status.authenticated && (!status.has_providers || !status.active_model)) {
@@ -33,6 +43,7 @@ function showWizard() {
 }
 
 document.getElementById('loginBtn').onclick = async function () {
+  this.disabled = true;
   try {
     const username = document.getElementById('loginUser').value.trim();
     const password = document.getElementById('loginPass').value;
@@ -46,7 +57,11 @@ document.getElementById('loginBtn').onclick = async function () {
     if (!resp.ok) throw new Error(data.detail || '登录失败');
     document.cookie = 'agents_token=' + data.token + '; path=/; max-age=' + (7 * 24 * 3600);
     location.reload();
-  } catch (err) { toast(err.message, 'err'); }
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    this.disabled = false;
+  }
 };
 
 document.getElementById('loginPass').addEventListener('keydown', e => {

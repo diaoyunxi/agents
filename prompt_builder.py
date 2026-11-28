@@ -30,6 +30,9 @@ CORE_RULES = """你是一个运行在本地工作区里的智能体 Agent，可�
  JSON 对象 `{"tool":"工具名","arguments":{...}}` 来调用工具；但首选始终是上面的函数调用。）
 """
 
+# 极简模式的全部系统提示词（15 字以内）：只保留身份与工作目标，协议由 tools 字段承载
+MINIMAL_SYSTEM_PROMPT = "本地智能体，用工具完成任务。"
+
 def _limits_section() -> str:
     limits = config.get("tool_limits", {}) or {}
     lines = ["# 工具调用限制"]
@@ -80,8 +83,15 @@ def build_custom_prompt_section() -> str:
     return "# 用户自定义 Prompt\n\n" + "\n\n".join(sections)
 
 
-def build_system_prompt(extra: str = "", skill_names=None) -> str:
-    """组装完整 system 提示词。`skill_names` 为 None 时加载全部技能；为列表时只加载列出的技能。"""
+def build_system_prompt(extra: str = "", skill_names=None, minimal: bool = False) -> str:
+    """组装完整 system 提示词。`skill_names` 为 None 时加载全部技能；为列表时只加载列出的技能。
+
+    `minimal=True` 为极简模式：只返回 15 字以内的 MINIMAL_SYSTEM_PROMPT，
+    不注入工作区信息、工具文档、MCP、技能、调用限制、输出风格与自定义 Prompt。
+    """
+
+    if minimal:
+        return MINIMAL_SYSTEM_PROMPT
 
     from common import workspace_dir
 
@@ -90,8 +100,7 @@ def build_system_prompt(extra: str = "", skill_names=None) -> str:
         workspace_dir(), __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
 
     tool_docs = tool_loader.build_prompt_section()
-    parts.append("# 可用工具\n\n以下是本项目内置工具的完整说明（每个工具的目录内都有一个同名 md 文档，内容已全部包含在这里）：\n\n" + tool_docs
-                 if tool_docs else "# 可用工具\n\n（当前没有内置工具）")
+    parts.append("# 可用工具\n\n" + tool_docs if tool_docs else "# 可用工具\n\n（当前没有内置工具）")
 
     mcp = _mcp_section()
     if mcp:

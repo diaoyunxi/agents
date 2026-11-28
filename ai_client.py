@@ -117,12 +117,252 @@ def detect_model_type(model_id: str, provider_type: str = "") -> str:
 
 
 def model_type_of(provider: dict, model_id: str) -> str:
-    """模型的最终类型：provider 的 model_type_overrides 优先，其次自动识别。"""
+    """模型的最终类型：手动覆盖 > AI 分类缓存 > 自动识别。"""
     overrides = provider.get("model_type_overrides") or {}
     override = overrides.get(model_id)
     if override in MODEL_TYPES:
         return override
+    cached = cached_model_type(provider, model_id)
+    if cached:
+        return cached
     return detect_model_type(model_id, provider.get("type", ""))
+
+
+# 使用 /chat/completions 的文本类模型（用于故障切换列表的自动填充）
+TEXT_MODEL_TYPES = {"text_generation", "translation", "text_classification"}
+
+
+def text_model_ids(models, provider: dict | None = None) -> list:
+    """从模型列表中筛出文本模型 ID（保持原顺序、去重），供故障切换列表自动填充。
+
+    类型判定优先级与界面显示一致：手动覆盖 > AI 分类缓存 > 条目自带 type > 正则识别。
+    """
+    out = []
+
+    def _entry_type(mid, reported):
+        if provider:
+            overrides = provider.get("model_type_overrides") or {}
+            if overrides.get(mid) in MODEL_TYPES:
+                return overrides[mid]
+            cached = cached_model_type(provider, mid)
+            if cached:
+                return cached
+        if reported in MODEL_TYPES:
+            return reported
+        return detect_model_type(mid, provider.get("type", "") if provider else "")
+
+    for item in models or []:
+        if isinstance(item, str):
+            mid = str(item).strip()
+            mtype = _entry_type(mid, None)
+        elif isinstance(item, dict):
+            mid = str(item.get("id") or "").strip()
+            mtype = _entry_type(mid, item.get("type"))
+        else:
+            continue
+        if mid and mtype in TEXT_MODEL_TYPES and mid not in out:
+            out.append(mid)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# AI 模型分类（模型类型识别的补充手段）
+#
+# 正则自动识别不准时，可把模型名发给 AI 判定类型，结果按
+# 「提供商类型 + 模型ID」持久化到本地缓存（<程序目录>/.model_type_cache.json），
+# 后续 fetch_models / model_type_of 直接复用，避免重复调用 AI。
+# --------------------------------------------------------------------------- #
+
+_MODEL_CACHE_VERSION = 1
+_BASE_DIR = Path(__file__).resolve().parent
+
+
+def _type_cache_path() -> Path:
+    return _BASE_DIR / ".model_type_cache.json"
+
+
+def _load_type_cache() -> dict:
+    try:
+        data = json.loads(_type_cache_path().read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version") == _MODEL_CACHE_VERSION:
+            items = data.get("items") or {}
+            return {k: v for k, v in items.items()
+                    if isinstance(v, str) and v in MODEL_TYPES}
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+    return {}
+
+
+def _save_type_cache(cache: dict) -> None:
+    try:
+        _type_cache_path().write_text(json.dumps(
+            {"version": _MODEL_CACHE_VERSION, "items": cache},
+            indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def cached_model_type(provider: dict, model_id: str):
+    """读本地分类缓存；命中返回类型字符串，未命中返回 None。"""
+    cache = _load_type_cache()
+    key = "{0}|{1}".format(str(provider.get("type", "")).strip().lower(),
+                          str(model_id or "").strip())
+    return cache.get(key)
+
+
+def set_cached_model_type(provider: dict, model_id: str, mtype: str) -> None:
+    """把 AI 判定/手动指定的类型写入本地缓存（仅接受合法类型）。"""
+    if not model_id or mtype not in MODEL_TYPES:
+        return
+    cache = _load_type_cache()
+    key = "{0}|{1}".format(str(provider.get("type", "")).strip().lower(),
+                          str(model_id).strip())
+    cache[key] = mtype
+    _save_type_cache(cache)
+
+
+def clear_cached_model_type(provider: dict, model_id: str) -> None:
+    cache = _load_type_cache()
+    key = "{0}|{1}".format(str(provider.get("type", "")).strip().lower(),
+                          str(model_id or "").strip())
+    cache.pop(key, None)
+    _save_type_cache(cache)
+
+
+_TYPE_LINES = "\n".join("{0}：{1}".format(k, v) for k, v in MODEL_TYPE_LABELS.items())
+
+_TYPE_SYSTEM_PROMPT = (
+    "你是模型类型识别器。给定 AI 提供商类型和模型 ID，只从下列类别中选一个最匹配的类别。\n"
+    "严格输出要求：只输出一个类别英文名，不要输出多余内容（不要解释、不要引号、不要标点）；"
+    "如果不确定，什么都不输出。\n"
+    "类别：" + _TYPE_LINES + "。")
+
+_BATCH_TYPE_SYSTEM_PROMPT = (
+    "你是模型类型识别器。下面给出一批 AI 提供商的模型 ID，逐个判定类型。\n"
+    "严格输出要求：每个能确定的模型输出一行，格式为「模型ID: 类别」，"
+    "类别只能用给定英文类别名；不要输出多余内容（不要解释、不要序号、不要引号）；"
+    "不确定的模型不要输出这一行。\n"
+    "类别：" + _TYPE_LINES + "。")
+
+
+def _extract_type_answer(text: str) -> str:
+    """从 AI 回复中提取类别：只认合法类别名，不确定/未输出则返回空串。"""
+    t = str(text or "").strip().strip('`"\' ')
+    m = re.search(r"\b([a-z_]+)\b", t)
+    if m and m.group(1) in MODEL_TYPES:
+        return m.group(1)
+    return ""
+
+
+def _parse_type_batch(text: str, model_ids) -> dict:
+    """解析批量分类回复：只接受「已知模型ID: 合法类别」的行。"""
+    ids = {str(mid): str(mid) for mid in model_ids}
+    result = {}
+    for line in str(text or "").splitlines():
+        line = line.strip().strip('`-* ')
+        if not line or ":" not in line:
+            continue
+        mid, _, raw_type = line.partition(":")
+        mid = mid.strip().strip('`"\' ')
+        raw_type = raw_type.strip().strip('`"\' ,;。')
+        if mid not in ids:
+            continue
+        mtype = _extract_type_answer(raw_type)
+        if mtype:
+            result[ids[mid]] = mtype
+    return result
+
+
+async def classify_model_types(provider: dict, model_ids, cache_model: str = "",
+                               force: bool = False) -> dict:
+    """批量把模型名发给 AI 判定类型，结果写入本地缓存。
+
+    返回 {模型ID: 类型}（只包含 AI 明确给出、且合法的类别；不确定的不返回）。
+    有缓存的模型直接复用；`force=True` 时重新询问 AI。
+    """
+    ids = []
+    for item in model_ids or []:
+        mid = str(item or "").strip()
+        if not mid or mid in ids:
+            continue
+        overrides = provider.get("model_type_overrides") or {}
+        if mid in overrides:  # 手动指定的类型优先，不再让 AI 覆盖
+            continue
+        if force:
+            clear_cached_model_type(provider, mid)
+        elif cached_model_type(provider, mid):
+            continue
+        ids.append(mid)
+    if not ids:
+        return {}
+
+    cfg_provider, cfg_model = _resolve_active_provider_model()
+    model2 = str(cache_model or cfg_model or "").strip()
+    if not cfg_provider or not model2:
+        raise ValueError("AI 校正分类需要先设置默认模型和默认提供商")
+    ptype = str(provider.get("type", "") or "").strip().lower()
+    results = {}
+    # 分批，避免一次提示词过长或被 max_tokens 截断
+    for offset in range(0, len(ids), 60):
+        chunk = ids[offset:offset + 60]
+        messages = [
+            {"role": "system", "content": _BATCH_TYPE_SYSTEM_PROMPT},
+            {"role": "user", "content": "提供商类型: {0}\n模型 ID:\n{1}\n给出类别（不确定不输出）：".format(
+                ptype or "openai", "\n".join(chunk))},
+        ]
+        content, _, _ = await chat(cfg_provider, model2, messages,
+                                   max_tokens_override=max(64, 12 * len(chunk)))
+        parsed = _parse_type_batch(content, chunk)
+        for mid, mtype in parsed.items():
+            set_cached_model_type(provider, mid, mtype)
+            results[mid] = mtype
+    return results
+
+
+async def classify_model_type(provider: dict, model_id: str, cache_model: str = "") -> str:
+    """把单个模型名发给 AI 判定类型，结果写入本地缓存并返回（不确定时返回 ''）。"""
+    mid = str(model_id or "").strip()
+    if not mid:
+        return ""
+    result = await classify_model_types(provider, [mid], cache_model=cache_model)
+    return result.get(mid, cached_model_type(provider, mid) or "")
+
+
+def _resolve_active_provider_model() -> tuple:
+    """返回当前激活的 (provider, model)；未配置时返回 (None, '')。"""
+    import config
+    providers = config.get("providers", []) or []
+    if not providers:
+        return None, ""
+    pid = config.get("ai.active_provider_id", "")
+    provider = next((p for p in providers if p.get("id") == pid), None) or providers[0]
+    model = config.get("ai.active_model", "") or provider.get("default_model", "")
+    return provider, model
+
+
+# --------------------------------------------------------------------------- #
+# 模型故障切换（fallback）
+#
+# 每个 provider 可在 provider["fallback_models"] 里维护一个有序列表（默认自动填充全部文本模型），
+# 对话请求在收到 429 退避耗尽或非 2xx 时自动按列表顺序切换到下一个模型重试。
+# 该列表只是本次运行的候选池：增删改不会改动 provider.models，切换也不会写回
+# ai.active_model / provider.default_model。
+# --------------------------------------------------------------------------- #
+
+
+def fallback_model_candidates(provider: dict, current_model: str) -> list:
+    """返回故障切换候选：从当前模型的「下一个」开始，走完再从头，顺序去重。"""
+    fb = provider.get("fallback_models") or []
+    unique = []
+    for item in fb:
+        mid = str(item or "").strip()
+        if mid and mid not in unique:
+            unique.append(mid)
+    current = str(current_model or "").strip()
+    if current in unique:
+        idx = unique.index(current)
+        unique = unique[idx + 1:] + unique[:idx]
+    return unique
 
 
 def normalize_base_url(base_url):
@@ -167,10 +407,19 @@ def _timeout():
 # 其它 4xx/5xx 不做重试，直接抛出（保持原有报错行为）。
 # --------------------------------------------------------------------------- #
 
-MAX_RETRIES = 7            # 总尝试次数上限（含首次）
+MAX_RETRIES = 7            # 总尝试次数上限（含首次），可在 config.json 的 ai.max_retries 配置
 RETRY_BASE = 1.0           # 指数退避基础秒数
 RETRY_FACTOR = 2.0         # 每次翻倍
 RETRY_CAP = 60.0           # 单次休眠上限（秒）
+
+
+def max_retries() -> int:
+    """当前 429 退避的总尝试次数（含首次），可由设置页「429 退避次数」调整。"""
+    import config
+    try:
+        return max(1, int(config.get("ai.max_retries", MAX_RETRIES)))
+    except (TypeError, ValueError):
+        return MAX_RETRIES
 
 
 def _retry_delay(attempt: int, resp=None) -> float:
@@ -182,26 +431,41 @@ def _retry_delay(attempt: int, resp=None) -> float:
         if retry_after:
             try:
                 ra = float(retry_after)
-                # 仅当 Retry-After 比退避值更短时才采用，避免无限等待
+                # 服务端建议与指数退避取较大者，并统一封顶，避免无限等待
                 delay = min(max(ra, delay), RETRY_CAP)
             except (TypeError, ValueError):
                 pass
     return delay
 
 
+class AIError(ValueError):
+    """模型/提供商请求失败（非 2xx）。
+
+    - status=429：429 退避重试耗尽后仍被限流；
+    - 其它 status：收到非 2xx 响应（4xx/5xx）。
+    调用方（如模型切换逻辑）可据此决定是否换下一个模型。
+    继承 ValueError 以保持原有 `except ValueError` 调用方的兼容性。
+    """
+
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = int(status or 0)
+
+
 async def _post_with_retry(client, method, url, *, label, **request_kwargs):
     """对出站 LLM 请求做 429 指数退避重试。
 
     透传 httpx 的请求参数（headers/json/data/files/timeout 等，见 request_kwargs）。
-    命中 429 时按指数退避（1/2/4/8/16/32/60s，尊重 Retry-After）重试，最多 MAX_RETRIES
-    次；其它 4xx/5xx 立即返回（调用方按原逻辑抛错）；重试耗尽仍 429 则抛带明确信息的
-    ValueError。返回 httpx.Response（非流式，已可读 body/content）。
+    命中 429 时按指数退避（1/2/4/8/16/32/60s，尊重 Retry-After）重试，最多 max_retries()
+    次；其它 4xx/5xx 立即返回（调用方按原逻辑抛错）；重试耗尽仍 429 则抛 AIError(429)。
+    返回 httpx.Response（非流式，已可读 body/content）。
     """
     if request_kwargs.get("stream"):
         # 流式请求需 `async with client.stream(...)`，由 _stream_with_retry 处理
         raise ValueError("_post_with_retry 不支持 stream=True，请使用 _stream_with_retry")
+    limit = max_retries()
     last_resp = None
-    for attempt in range(1, MAX_RETRIES + 1):
+    for attempt in range(1, limit + 1):
         if method.upper() == "GET":
             last_resp = await client.get(url, **request_kwargs)
         else:
@@ -209,16 +473,16 @@ async def _post_with_retry(client, method, url, *, label, **request_kwargs):
         if last_resp.status_code != 429:
             return last_resp
         # 命中 429：若非最后一次则退避后重试
-        if attempt < MAX_RETRIES:
+        if attempt < limit:
             await asyncio.sleep(_retry_delay(attempt, last_resp))
     body = ""
     try:
         body = (last_resp.text or "")[:500] if last_resp is not None else ""
     except Exception:  # noqa: BLE001
         body = ""
-    raise ValueError(
+    raise AIError(
         "{0} 请求失败：触发限流 HTTP 429，重试 {1} 次后仍被限流 {2}".format(
-            label, MAX_RETRIES, body))
+            label, limit, body), 429)
 
 
 async def _get_with_retry(client, url, *, label, **request_kwargs):
@@ -230,7 +494,7 @@ def _stream_with_retry(client, url, *, label, headers=None, json=None,
                        connect_timeout=30, **kwargs):
     """流式 POST 的 429 指数退避重试。
 
-    命中 429 时退避重试（最多 MAX_RETRIES 次）；其它 >=400 立即抛错。
+    命中 429 时退避重试（最多 max_retries() 次）；其它 >=400 立即抛 AIError（带状态码）。
     成功时返回一个 async context manager，用法：
         async with _stream_with_retry(client, url, label=..., headers=..., json=...) as resp:
             async for line in resp.aiter_lines(): ...
@@ -241,30 +505,32 @@ def _stream_with_retry(client, url, *, label, headers=None, json=None,
     @contextlib.asynccontextmanager
     async def _inner():
         last_body = ""
-        for attempt in range(1, MAX_RETRIES + 1):
+        limit = max_retries()
+        for attempt in range(1, limit + 1):
             # 用独立 stream 上下文打开，先探测状态码
             async with client.stream("POST", url, headers=headers, json=json, **kwargs) as resp:
                 if resp.status_code != 429:
                     if resp.status_code >= 400:
                         body = (await resp.aread()).decode("utf-8", errors="replace")
-                        raise ValueError("模型请求失败 HTTP {0}: {1}".format(
-                            resp.status_code, body[:500]))
+                        raise AIError("模型请求失败 HTTP {0}: {1}".format(
+                            resp.status_code, body[:500]), resp.status_code)
                     # 成功：把已打开的流交回调用方。
                     # 注意：httpx 的 stream 上下文在此 async with 块内保持活跃，
                     # 需在此块内 yield，退出时自动关闭。
                     yield resp
                     return
                 last_body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
-            if attempt < MAX_RETRIES:
+            if attempt < limit:
                 await asyncio.sleep(_retry_delay(attempt, None))
-        raise ValueError(
+        raise AIError(
             "{0} 流式请求失败：触发限流 HTTP 429，重试 {1} 次后仍被限流 {2}".format(
-                label, MAX_RETRIES, last_body))
+                label, limit, last_body), 429)
 
     return _inner()
 
 
-def build_payload(provider, model, messages, stream=True, tools=None):
+def build_payload(provider, model, messages, stream=True, tools=None,
+                  max_tokens_override: int = 0):
     import config
     payload = {
         "model": model,
@@ -273,7 +539,7 @@ def build_payload(provider, model, messages, stream=True, tools=None):
     }
     if tools:
         payload["tools"] = tools
-    max_tokens = config.get("ai.max_tokens", 0)
+    max_tokens = max_tokens_override or config.get("ai.max_tokens", 0)
     if max_tokens:
         payload["max_tokens"] = int(max_tokens)
     temperature = config.get("ai.temperature")
@@ -302,15 +568,14 @@ async def fetch_models(provider):
     for item in items or []:
         if isinstance(item, str):
             mid = item
-            models.append({"id": mid, "name": mid, "type": detect_model_type(mid, ptype)})
+            models.append({"id": mid, "name": mid, "type": model_type_of(provider, mid)})
         elif isinstance(item, dict) and item.get("id"):
             mid = item["id"]
-            entry = {"id": mid, "name": item.get("display_name") or mid,
-                     "type": item.get("type") or detect_model_type(mid, ptype)}
-            # 部分服务在 /models 里直接标注了模型类型（如 OpenAI 的 "type" 字段）
-            if item.get("type") in MODEL_TYPES:
-                entry["type"] = item["type"]
-            models.append(entry)
+            detected = model_type_of(provider, mid)
+            # 部分服务在 /models 里直接标注了类型；只接受已知类型，避免 "chat" 之类误显示
+            reported = item.get("type")
+            mtype = reported if reported in MODEL_TYPES else detected
+            models.append({"id": mid, "name": item.get("display_name") or mid, "type": mtype})
     models.sort(key=lambda m: m["id"])
     return models
 
@@ -440,9 +705,10 @@ async def stream_chat(provider, model, messages, tools=None):
     async with httpx.AsyncClient(timeout=httpx.Timeout(_timeout(), connect=30)) as client:
         async with _stream_with_retry(client, url, label="模型流式请求",
                                        headers=_headers(provider), json=payload) as resp:
-            if resp.status_code >= 400:
+            if resp.status_code >= 400:  # 正常已被 _stream_with_retry 拦截，这里兜底
                 body = (await resp.aread()).decode("utf-8", errors="replace")
-                raise ValueError("模型请求失败 HTTP {0}: {1}".format(resp.status_code, body[:500]))
+                raise AIError("模型请求失败 HTTP {0}: {1}".format(resp.status_code, body[:500]),
+                              resp.status_code)
             async for line in resp.aiter_lines():
                 if not line or not line.startswith("data:"):
                     continue
@@ -472,16 +738,21 @@ async def stream_chat(provider, model, messages, tools=None):
     yield {"type": "done", "finish_reason": finish}
 
 
-async def chat(provider, model, messages, tools=None):
-    """非流式调用，返回 (文本内容, 思考内容, 函数调用列表)。"""
+async def chat(provider, model, messages, tools=None, max_tokens_override: int = 0):
+    """非流式调用，返回 (文本内容, 思考内容, 函数调用列表)。
+
+    `max_tokens_override` 用于分类等短回答场景，临时覆盖 ai.max_tokens。
+    """
     base = normalize_base_url(provider.get("base_url", ""))
     url = base + "/chat/completions"
-    payload = build_payload(provider, model, messages, stream=False, tools=tools)
+    payload = build_payload(provider, model, messages, stream=False, tools=tools,
+                            max_tokens_override=max_tokens_override)
     async with httpx.AsyncClient(timeout=_timeout()) as client:
         resp = await _post_with_retry(client, "POST", url, label="模型请求",
                                        headers=_headers(provider), json=payload)
         if resp.status_code >= 400:
-            raise ValueError("模型请求失败 HTTP {0}: {1}".format(resp.status_code, resp.text[:500]))
+            raise AIError("模型请求失败 HTTP {0}: {1}".format(resp.status_code, resp.text[:500]),
+                          resp.status_code)
         data = resp.json()
     choices = data.get("choices") or []
     if not choices:
