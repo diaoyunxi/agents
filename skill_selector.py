@@ -118,7 +118,13 @@ async def select_skills(user_request: str, provider_id: str = "", model: str = "
             {"role": "system", "content": _SELECTOR_SYSTEM},
             {"role": "user", "content": user_msg},
         ]
-        content, _, _ = await ai_client.chat(provider, chosen, messages)
+        try:
+            content, _, _ = await ai_client.chat(provider, chosen, messages)
+        except Exception as exc:  # noqa: BLE001
+            # 选择请求只是优化项：模型报错/网络异常不应阻断主任务，
+            # 与 _resolve_provider 失败时一样降级为「加载全部技能」。
+            return {"skills": list(valid), "ok": False, "attempts": attempt,
+                    "note": "技能选择请求失败（" + str(exc) + "），已降级为加载全部技能"}
         raw_names = _parse_names(content)
         existing = [n for n in raw_names if n in valid]
         # 去重并保持出现顺序
