@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import os
@@ -43,6 +44,8 @@ app = FastAPI(title="Agents", version="2.0.0")
 
 def _load_sessions() -> dict:
     try:
+        if os.name != "nt" and SESSION_FILE.exists():
+            os.chmod(SESSION_FILE, 0o600)
         data = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
@@ -51,7 +54,11 @@ def _load_sessions() -> dict:
 
 def _save_sessions() -> None:
     try:
-        SESSION_FILE.write_text(json.dumps(_sessions), encoding="utf-8")
+        tmp = SESSION_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(_sessions), encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, SESSION_FILE)
     except OSError:
         pass
 
@@ -80,6 +87,32 @@ def _valid_session(token: str) -> bool:
 def _logout_current(token: str) -> None:
     _sessions.pop(token, None)
     _save_sessions()
+
+
+def _auth_ok(request: Request) -> bool:
+    """请求是否携带有效会话令牌（cookie 或 Bearer 头）。"""
+
+    token = request.cookies.get("agents_token", "")
+    if not token:
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+    return bool(token) and _valid_session(token)
+
+
+def require_auth(request: Request) -> None:
+    """REST 业务端点的统一鉴权入口。"""
+
+    if not _auth_ok(request):
+        raise HTTPException(status_code=401, detail="未认证或会话已过期")
+
+
+def _chat_dir() -> Path:
+    """对话 JSON 文件目录（与 conversation_store 保持一致）。"""
+
+    path = conversation_store.CHAT_DIR
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 # --------------------------------------------------------------------------- #
@@ -199,7 +232,8 @@ async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
 @app.post("/api/config/reload")
 async def api_reload_config(request: Request):
     require_auth(request)
-    return {"ok": True, "config": config.load(force=True)}
+    config.load(force=True)
+    return {"ok": True, "config": config.public_config()}
 
 
 # --------------------------------------------------------------------------- #

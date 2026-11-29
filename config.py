@@ -172,6 +172,8 @@ def save(config: dict[str, Any]) -> dict[str, Any]:
             _backup()
         tmp = CONFIG_PATH.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
         os.replace(tmp, CONFIG_PATH)
         _cache = merged
         _cache_mtime = CONFIG_PATH.stat().st_mtime
@@ -297,14 +299,15 @@ def start_watcher(interval: float = 2.0) -> threading.Thread:
 
 
 def public_config(include_secrets: bool = False) -> dict[str, Any]:
-    """给前端使用的配置视图，可选择隐藏 api_key。"""
+    """给前端使用的配置视图；默认隐藏全部密钥，仅在显式 include_secrets 时返回原文。"""
 
     config = json.loads(json.dumps(load()))
-    if not include_secrets:
-        for provider in config.get("providers", []):
-            if provider.get("api_key"):
-                provider["api_key"] = ""
-                provider["has_api_key"] = True
+    if include_secrets:
+        return config
+    for provider in config.get("providers", []):
+        if provider.get("api_key"):
+            provider["api_key"] = ""
+            provider["has_api_key"] = True
     for server in config.get("mcp_servers", []):
         server.pop("env", None)
         for item in server.get("headers", {}).keys():

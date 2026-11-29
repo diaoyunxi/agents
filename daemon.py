@@ -55,11 +55,22 @@ def ensure_token() -> str:
     """确保本地 CLI 凭据存在（仅本机可读），守护进程与 CLI 共用。"""
     token = read_token()
     if token:
+        # 旧版本可能以宽松权限创建过该文件，统一收紧
+        if os.name != "nt":
+            try:
+                os.chmod(TOKEN_FILE, 0o600)
+            except OSError:
+                pass
         return token
     token = secrets.token_urlsafe(32)
     try:
-        TOKEN_FILE.write_text(token, encoding="utf-8")
-        if os.name != "nt":
+        if os.name == "nt":
+            TOKEN_FILE.write_text(token, encoding="utf-8")
+        else:
+            # 以 0600 原子创建，避免「先写后 chmod」之间被其它本地用户读取
+            fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(token)
             os.chmod(TOKEN_FILE, 0o600)
     except OSError:
         pass
@@ -98,9 +109,16 @@ def is_running() -> bool:
 
 
 def start(open_browser: bool = True) -> bool:
-    """在后台启动守护进程；已在运行则直接返回 False。"""
-    if is_running():
+    """在后台启动守护进程；本守护进程已在运行则直接返回 False。"""
+    pid = read_pid()
+    if pid is not None and _alive(pid):
         print("守护进程已在运行: " + http_url())
+        return False
+    if port_open():
+        # 没有存活的 PID 记录但端口已被占用：可能是前台实例或第三方进程，
+        # 不应误报「守护进程已在运行」，也不能重复绑定端口。
+        print("端口已被占用（前台实例或第三方服务），跳过启动: " + http_url(),
+              file=sys.stderr)
         return False
     ensure_token()
     env = os.environ.copy()
@@ -111,7 +129,7 @@ def start(open_browser: bool = True) -> bool:
         "cwd": str(BASE_DIR),
         "env": env,
         "stdin": subprocess.DEVNULL,
-        "stdout": LOG_FILE.open("a", encoding="utf-8"),
+        "stdout": (log_handle := LOG_FILE.open("a", encoding="utf-8")),
         "stderr": subprocess.STDOUT,
     }
     if os.name == "nt":  # pragma: no cover
@@ -119,7 +137,11 @@ def start(open_browser: bool = True) -> bool:
             getattr(subprocess, "DETACHED_PROCESS", 0)
     else:
         kwargs["start_new_session"] = True
-    proc = subprocess.Popen(cmd, **kwargs)
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    finally:
+        # Popen 已复制文件描述符，父进程无需继续持有
+        log_handle.close()
     PID_FILE.write_text(str(proc.pid), encoding="utf-8")
 
     deadline = time.time() + START_TIMEOUT
