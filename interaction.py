@@ -62,16 +62,30 @@ def get(qid: str) -> dict | None:
 
 
 async def wait(qid: str, timeout: int = 600) -> str:
-    """等待用户回答，返回答案文本；超时/失效时返回说明文本。"""
+    """等待用户回答，返回答案文本；超时/失效时清理挂起状态并返回说明文本。"""
 
     item = _PENDING.get(qid)
     if item is None:
         return "（问题已失效，未能获得用户回答）"
+
+    def _drop() -> None:
+        """超时/异常后移除挂起项并结束其 future。
+
+        asyncio.shield 超时不会取消内层 future；若不处理，该问题会一直
+        留在 _PENDING 里，被 pending_questions() 与重连回放当成待回答问题。
+        """
+
+        pending = _PENDING.pop(qid, None)
+        if pending is not None and not pending["future"].done():
+            pending["future"].cancel()
+
     try:
         answer = await asyncio.wait_for(asyncio.shield(item["future"]), timeout=max(5, int(timeout)))
     except asyncio.TimeoutError:
+        _drop()
         return f"（用户未在 {int(timeout)} 秒内回答，已按超时处理；请基于合理默认值继续，或在最终答复中说明假设）"
     except Exception as exc:  # noqa: BLE001
+        _drop()
         return f"（等待回答出错: {exc}）"
     _PENDING.pop(qid, None)
     if isinstance(answer, list):
@@ -82,6 +96,7 @@ async def wait(qid: str, timeout: int = 600) -> str:
 def pending_questions() -> list[dict]:
     """返回当前所有挂起（未回答且未结束）的问题，供重连恢复。"""
 
+    _gc()
     out = []
     for qid, item in _PENDING.items():
         if item["future"].done():
