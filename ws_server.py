@@ -34,6 +34,7 @@ from tools import loader as tool_loader
 # --------------------------------------------------------------------------- #
 
 BUFFER_SIZE = 200          # 每会话事件缓冲长度（重连回放）
+BUFFER_TTL = 300.0        # 会话结束后事件缓冲的保留时长（秒）
 PING_INTERVAL = 30.0      # 心跳间隔（秒）
 
 
@@ -101,9 +102,20 @@ class ChatTaskManager:
         self._buffers: dict[str, deque] = {}            # conversation_id -> 事件缓冲
         self._seqs: dict[str, int] = {}                  # conversation_id -> seq
         self._running: dict[str, dict] = {}              # conversation_id -> 状态
+        self._finished_at: dict[str, float] = {}         # conversation_id -> 任务结束时间
         self._lock = asyncio.Lock()
 
     # ---- 任务生命周期 ----
+
+    def _prune_buffers(self) -> None:
+        """回收已结束且超过保留时长的事件缓冲，避免常驻内存增长。"""
+
+        now = time.time()
+        expired = [cid for cid, ts in self._finished_at.items() if now - ts > BUFFER_TTL]
+        for cid in expired:
+            self._buffers.pop(cid, None)
+            self._seqs.pop(cid, None)
+            self._finished_at.pop(cid, None)
 
     async def start(self, conversation_id: str, message: str, history: list,
                     provider_id: str = "", model: str = "", workspace: str = "",
@@ -114,6 +126,8 @@ class ChatTaskManager:
                 raise ValueError(f"对话 {conversation_id} 已有任务在运行")
             self._buffers[conversation_id] = deque(maxlen=BUFFER_SIZE)
             self._seqs[conversation_id] = 0
+            self._finished_at.pop(conversation_id, None)
+            self._prune_buffers()
 
         session_id = uuid.uuid4().hex[:12]
         task = asyncio.create_task(
@@ -289,12 +303,13 @@ class ChatTaskManager:
                 info = self._running.get(conversation_id, {})
                 if info.get("status") != "cancelled":
                     info["status"] = "finished"
-                # 缓冲保留一段时间供重连回放，但不永久占用内存
-                # 简单处理：任务结束后清掉缓冲
-                self._buffers.pop(conversation_id, None)
-                self._seqs.pop(conversation_id, None)
+                # 任务结束后保留最近事件，供重新进入页面时 chat.attach / resync 回放；
+                # deque 已限长，超过 BUFFER_TTL 后由 _prune_buffers 回收。
+                self._finished_at[conversation_id] = time.time()
+                self._prune_buffers()
 
     def buffered_events(self, conversation_id: str) -> list[dict]:
+        self._prune_buffers()
         buf = self._buffers.get(conversation_id)
         return list(buf) if buf else []
 
@@ -422,7 +437,8 @@ class OperationDispatcher:
         return {"config": config.public_config()}
 
     def _config_reload(self, conn: "Connection", data: dict) -> dict:
-        return {"config": config.load(force=True)}
+        config.load(force=True)
+        return {"config": config.public_config()}
 
     def _providers_list(self, conn: "Connection", data: dict) -> dict:
         if _needs_fallback_seed(config.load()):
@@ -1226,6 +1242,11 @@ async def handle_connection(websocket: WebSocket,
                 continue
 
             if op == "resync":
+                # 回放内容包含工具输出、提问等会话数据，必须先完成认证
+                if not conn.authenticated:
+                    await conn.send_json({"op": "error", "msg_id": msg_id,
+                                          "detail": "未认证"})
+                    continue
                 # 重连回放：发送缓冲事件 + 挂起问题 + 运行中任务状态
                 replay: dict = {}
                 conv_id = str(frame.get("conversation_id") or frame.get("last_event_id") or "")
