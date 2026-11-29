@@ -29,3 +29,5 @@ tmp/
 .memory/
 .think/
 config.json.bak.*
+# 内置窗口的会话数据（Cookie / localStorage）
+.webview_data/

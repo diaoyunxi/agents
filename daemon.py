@@ -128,9 +128,10 @@ def start(open_browser: bool = True) -> bool:
             print("守护进程已启动 (pid={0}): {1}".format(proc.pid, http_url()))
             print("日志: " + str(LOG_FILE))
             if open_browser and not os.environ.get("AGENTS_NO_BROWSER"):
-                import threading
-                import webbrowser
-                threading.Timer(0.5, lambda: webbrowser.open(http_url())).start()
+                # 窗口是独立进程：daemon start 立即返回，关窗不影响后台任务。
+                from embedded_browser import launch_process
+
+                launch_process(http_url(), cwd=BASE_DIR, log_path=LOG_FILE)
             return True
         if proc.poll() is not None:
             print("守护进程启动失败，请查看日志: " + str(LOG_FILE), file=sys.stderr)

@@ -271,6 +271,10 @@ SETTABLE: dict[str, tuple[str, str]] = {
     "server.host": ("str", "Web 服务监听地址"),
     "server.port": ("int", "Web 服务端口"),
     "ui.theme": ("str", "界面主题（dark / light）"),
+    "ui.browser": ("str", "窗口模式（embedded / system / none）"),
+    "ui.window.width": ("int", "内置窗口宽度"),
+    "ui.window.height": ("int", "内置窗口高度"),
+    "ui.window.title": ("str", "内置窗口标题"),
     "auth.enabled": ("bool", "启用 Web 登录认证"),
     "auth.username": ("str", "Web 登录用户名"),
     "web_search.provider": ("str", "联网搜索提供方"),
@@ -1875,6 +1879,10 @@ class CLI:
         for key, value in (cfg.get("web_search") or {}).items():
             print("  {0:<22} {1}".format("web_search." + str(key), value))
         print("  {0:<22} {1}".format("ui.theme", (cfg.get("ui") or {}).get("theme")))
+        print("  {0:<22} {1}".format("ui.browser", (cfg.get("ui") or {}).get("browser")))
+        win = (cfg.get("ui") or {}).get("window") or {}
+        print("  {0:<22} {1}x{2} · {3}".format(
+            "ui.window", win.get("width"), win.get("height"), win.get("title")))
         section("其它")
         print("  提供商 {0} · 工具开关 {1} · 自定义 Prompt {2} · MCP {3}".format(
             len(cfg.get("providers") or []), len(cfg.get("tool_toggles") or {}),

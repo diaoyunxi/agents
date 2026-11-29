@@ -31,6 +31,8 @@
   },
   "mcp_servers": [],
   "ui": {
-    "theme": "dark"
+    "theme": "dark",
+    "browser": "embedded",
+    "window": { "width": 1280, "height": 820, "title": "Agents" }
   }
 }

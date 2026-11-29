@@ -63,7 +63,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_results": 8,
         "timeout": 20,
     },
-    "ui": {"theme": "dark"},
+    "ui": {
+        "theme": "dark",
+        # embedded=内置轻量 WebView 窗口；system=显式回退系统浏览器；none=不弹窗
+        "browser": "embedded",
+        "window": {"width": 1280, "height": 820, "title": "Agents"},
+    },
 }
 
 _lock = threading.RLock()

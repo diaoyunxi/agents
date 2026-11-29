@@ -16,6 +16,7 @@
 | `custom_prompts` | 用户自定义 Prompt 列表：`id`、`name`、`content`、`enabled`；已启用项按顺序追加到 System Prompt，缺省兼容为空列表 |
 | `mcp_servers` | MCP 服务器：`name`、`command`、`args`、`env`、`cwd`、`enabled` |
 | `web_search` | 联网搜索：`provider`（duckduckgo/brave/tavily）、`api_key`、`max_results`、`timeout` |
+| `ui` | `theme`；`browser`（`embedded` 内置轻量 WebView 窗口 / `system` 显式回退系统浏览器 / `none` 不弹窗，默认 `embedded`）；`window`（`width`、`height`、`title`）。无图形界面或缺少运行库时只打印 URL，不回退系统浏览器 |
 
 ### 模型类型（model_type）
 

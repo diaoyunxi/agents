@@ -11,3 +11,7 @@ mcp>=1.2.0
 comtypes>=1.2.0; sys_platform == "win32"
 # read_file 工具：图片缩放与格式归一化（缺失时图片原样返回）
 Pillow>=10.0.0
+# 内置轻量窗口（仅显示 Web UI）：复用系统 WebView 内核，不内置 Chromium
+# Linux 桌面还需：pip install 'pywebview[gtk]' 及系统包 python3-gi / gir1.2-webkit2-4.1
+# 缺失时不会回退系统浏览器，仅打印访问地址，服务照常运行
+pywebview>=5.0
