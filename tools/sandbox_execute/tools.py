@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -59,11 +60,9 @@ def run(command: str, allow_network: bool = False, timeout: int = 30) -> dict:
     except subprocess.TimeoutExpired:
         return {"ok": False, "output": f"沙箱执行超时（>{timeout}s）已终止（网络{'允许' if allow_network else '已断'}）"}
     finally:
-        # 清理临时沙箱
-        for child in sandbox.rglob("*"):
-            if child.is_file():
-                child.unlink(missing_ok=True)
-        sandbox.rmdir()
+        # 命令可能在沙箱里创建多层子目录；只删文件会让 rmdir() 抛
+        # OSError，并覆盖掉上面的返回值，导致成功执行也拿不到结果。
+        shutil.rmtree(sandbox, ignore_errors=True)
 
     stdout = (proc.stdout or "").strip()
     stderr = (proc.stderr or "").strip()
