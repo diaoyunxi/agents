@@ -6,8 +6,8 @@
   },
   "auth": {
     "enabled": true,
-    "username": "root",
-    "password": "<首次启动后请在设置页修改>",
+    "username": "admin",
+    "password": "",
     "setup_done": false
   },
   "ai": {
