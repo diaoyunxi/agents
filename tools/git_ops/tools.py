@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 
+import config
 from common import SandboxError, workspace_dir
 
 NAME = "git_ops"
@@ -34,12 +35,21 @@ def run(git_args: str, cwd: str | None = None, timeout: int = 120) -> dict:
     try:
         root = workspace_dir().resolve()
         work_dir = (root / cwd).resolve() if cwd else root
+        # relative_to() 抛的是 ValueError（以及 workspace_dir 的 WorkspaceError），
+        # 原写法只捕获 SandboxError，越界 cwd 会以未处理异常冒泡到工具层。
         work_dir.relative_to(root)
-    except SandboxError as exc:
-        return {"ok": False, "output": str(exc)}
+    except (ValueError, SandboxError, config.WorkspaceError) as exc:
+        return {"ok": False, "output": f"工作目录 {cwd or ''} 超出工作区: {exc}"}
+
+    tokens = args.split()
+    # -C / --git-dir / --work-tree 会让 git 离开上面的工作目录，使 cwd
+    # 沙箱形同虚设；显式拒绝这类目录切换参数。
+    if any(t in ("-C", "--git-dir", "--work-tree") or
+           t.startswith(("--git-dir=", "--work-tree=")) for t in tokens):
+        return {"ok": False, "output": "git_ops 不允许使用 -C / --git-dir / --work-tree 切换目录"}
 
     timeout = max(5, min(int(timeout or 120), 600))
-    cmd = ["git"] + args.split()
+    cmd = ["git"] + tokens
     try:
         proc = subprocess.run(cmd, cwd=str(work_dir), capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=timeout)
