@@ -30,6 +30,12 @@
     "require_confirmation": []
   },
   "mcp_servers": [],
+  "worker": {
+    "idle_ttl": 600,
+    "max_restarts": 5,
+    "restart_backoff": 1.0,
+    "restart_cap": 60.0
+  },
   "ui": {
     "theme": "dark",
     "browser": "embedded",

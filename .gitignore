@@ -31,3 +31,6 @@ tmp/
 config.json.bak.*
 # 内置窗口的会话数据（Cookie / localStorage）
 .webview_data/
+# agent 子进程的续跑快照与日志
+.worker_state/
+worker_logs/

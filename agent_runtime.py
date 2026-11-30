@@ -225,7 +225,7 @@ def _format_results(results: list) -> str:
     return "\n".join(lines)
 
 
-async def run_chat(user_input, history=None, provider_id="", model="", skill_names=None, mode=""):
+async def run_chat(user_input, history=None, provider_id="", model="", skill_names=None, mode="", hook=None):
     """执行一轮完整对话，产出事件字典流。
 
     `skill_names`:
@@ -233,24 +233,46 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
       - None → 自动选择（调用 skill_selector）
     `mode="minimal"` 极简模式：系统提示词 ≤15 字；只暴露终端执行工具 + stop（介绍各 ≤15 字）；
       每轮最多 1 次工具调用；不加载技能（即使请求里指定了 skills）。
+    `hook` 可选：``resume()`` / ``checkpoint(state)`` / ``clear()``。传入后每轮开始
+      写一次状态快照；若进程是被崩溃重拉的新 worker，``resume()`` 返回快照，本函数
+      从该轮断点自动续跑（跳过技能选择与 start 事件，复用快照里的 messages）。
     """
+    import copy
     import skill_selector
+
+    resume = hook.resume() if hook is not None else None
+    resumed = bool(resume)
+    if resumed:
+        provider_id = str(resume.get("provider_id") or "")
+        model = str(resume.get("model") or "")
+        mode = str(resume.get("mode") or "")
+        skill_names = resume.get("skill_names")
+        user_input = str(resume.get("user_input") or "")
 
     minimal = str(mode).strip().lower() == "minimal"
     history = history or []
-    limits = _limits()
+    limits = (resume.get("limits") if resumed and isinstance(resume.get("limits"), dict)
+              else _limits())
     enabled = limits.get("enabled", True)
     max_rounds = int(limits.get("max_rounds", 25)) if enabled else 200
     max_total = int(limits.get("max_total_calls", 60)) if enabled else 100000
     max_per_round = 1 if minimal else (int(limits.get("max_calls_per_round", 10)) if enabled else 1000)
 
     provider, chosen_model = resolve_provider(provider_id, model)
-    await mcp_manager.refresh_prompt()
-    model_type = ai_client.model_type_of(provider, chosen_model)
+    if resumed:
+        chosen_model = str(resume.get("chosen_model") or chosen_model)
+    else:
+        await mcp_manager.refresh_prompt()
+    model_type = (str(resume.get("model_type") or "") if resumed else "") or \
+        ai_client.model_type_of(provider, chosen_model)
 
     # 技能路由：用户明确指定 → 直接用；未指定 → 独立模型请求选择，并由用户确认
+    # 续跑时技能已确定，绝不再调 skill_selector（会额外请求模型并弹出确认卡片）
     pending_skill_question = None
-    if minimal:
+    if resumed:
+        selected_skills = [str(s) for s in (resume.get("selected_skills") or [])]
+        skill_note = str(resume.get("skill_note") or "")
+    elif minimal:
         # 极简模式不加载任何技能，也不发起技能选择/确认请求
         selected_skills = []
         skill_note = "极简模式：不加载技能"
@@ -293,7 +315,7 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
             },
         }
 
-    started = time.time()
+    started = float(resume.get("started") or 0) if resumed else time.time()
     start_event = {
         "event": "start",
         "session_id": uuid.uuid4().hex[:12],
@@ -310,7 +332,8 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
             "max_calls_per_round": max_per_round,
         },
     }
-    yield start_event
+    if not resumed:
+        yield start_event
 
     if pending_skill_question:
         q = pending_skill_question["question"]
@@ -336,66 +359,78 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
         yield start_event
 
     # 极简模式：系统提示词只给核心 Agent 身份 + 工具调用协议，不附加工作区目录清单
-    system = prompt_builder.build_system_prompt(skill_names=selected_skills, minimal=minimal)
-    if not minimal:
-        system += "\n\n" + prompt_builder.build_user_context()
+    if resumed:
+        system = str(resume.get("system") or "")
+    else:
+        system = prompt_builder.build_system_prompt(skill_names=selected_skills, minimal=minimal)
+        if not minimal:
+            system += "\n\n" + prompt_builder.build_user_context()
 
     with ChangeCollector() as collector:
-        total_calls = 0
-        parse_streak = 0
-        idle_streak = 0
+        resume_changes = list(resume.get("changes") or []) if resumed else []
+        total_calls = int(resume.get("total_calls") or 0) if resumed else 0
+        parse_streak = int(resume.get("parse_streak") or 0) if resumed else 0
+        idle_streak = int(resume.get("idle_streak") or 0) if resumed else 0
         stop_reason = "completed"
         stop_detail = ""
-        # 构建 OpenAI function calling 所需的 tools schema（失败则降级为正文调用）
-        # 默认只暴露常用工具，其余工具通过 load_tools 按需加载；
-        # 极简模式只暴露终端执行工具 + stop（介绍各 ≤15 字），且无法用 load_tools 扩展。
-        tools = []
-        enabled_tool_names = set()
         all_enabled_tools_by_name = {t["name"]: t for t in tool_loader.list_enabled_tools()}
-        dynamic_tool_names = set()
-        history_tool_names = set()
         replay_tool_names = ({MINIMAL_MODE_TOOL, STOP_TOOL} if minimal
                              else set(all_enabled_tools_by_name.keys()) | {STOP_TOOL})
-        if config.get("ai.use_function_calling", True):
-            try:
-                all_enabled_tools_by_name = {t["name"]: t for t in tool_loader.list_enabled_tools()}
-                if minimal:
-                    exec_tool = all_enabled_tools_by_name.get(MINIMAL_MODE_TOOL)
-                    builtin = ([dict(exec_tool, description=MINIMAL_TOOL_DESCRIPTIONS[MINIMAL_MODE_TOOL])]
-                               if exec_tool else [])
-                    mcp_tools = []
-                    # 复制一份，避免改写全局 STOP_FUNCTION 影响普通模式
-                    stop_function = {
-                        "type": "function",
-                        "function": dict(function_tools.STOP_FUNCTION["function"],
-                                         description=MINIMAL_TOOL_DESCRIPTIONS[STOP_TOOL]),
+        if resumed:
+            # 恢复运行状态：用快照里的 messages / tools，跳过所有初始化期模型请求
+            tools = list(resume.get("tools") or [])
+            enabled_tool_names = set(resume.get("enabled_tool_names") or [])
+            dynamic_tool_names = set(resume.get("dynamic_tool_names") or [])
+            history_tool_names = set(resume.get("history_tool_names") or [])
+            messages = [dict(m) for m in resume["messages"]]
+        else:
+            # 构建 OpenAI function calling 所需的 tools schema（失败则降级为正文调用）
+            # 默认只暴露常用工具，其余工具通过 load_tools 按需加载；
+            # 极简模式只暴露终端执行工具 + stop（介绍各 ≤15 字），且无法用 load_tools 扩展。
+            tools = []
+            enabled_tool_names = set()
+            dynamic_tool_names = set()
+            history_tool_names = set()
+            if config.get("ai.use_function_calling", True):
+                try:
+                    all_enabled_tools_by_name = {t["name"]: t for t in tool_loader.list_enabled_tools()}
+                    if minimal:
+                        exec_tool = all_enabled_tools_by_name.get(MINIMAL_MODE_TOOL)
+                        builtin = ([dict(exec_tool, description=MINIMAL_TOOL_DESCRIPTIONS[MINIMAL_MODE_TOOL])]
+                                   if exec_tool else [])
+                        mcp_tools = []
+                        # 复制一份，避免改写全局 STOP_FUNCTION 影响普通模式
+                        stop_function = {
+                            "type": "function",
+                            "function": dict(function_tools.STOP_FUNCTION["function"],
+                                             description=MINIMAL_TOOL_DESCRIPTIONS[STOP_TOOL]),
+                        }
+                    else:
+                        builtin = tool_loader.list_default_exposed_tools()
+                        mcp_tools = await mcp_manager.list_all_tools()
+                        toggles = config.get("tool_toggles", {}) or {}
+                        mcp_tools = [t for t in mcp_tools if toggles.get(t.get("name", ""), True) is not False]
+                        stop_function = function_tools.STOP_FUNCTION
+                    dynamic_tool_names = {t["name"] for t in builtin}
+                    tools = function_tools.build_function_tools(builtin, mcp_tools, [stop_function])
+                    enabled_tool_names = {t.get("function", {}).get("name") for t in tools if t.get("function", {}).get("name")}
+                    # 历史重放允许所有启用工具，避免动态加载过的工具调用在下一轮被降级为纯文本
+                    history_tool_names = replay_tool_names | {
+                        str(t.get("name") or "") for t in mcp_tools if t.get("name")
                     }
-                else:
-                    builtin = tool_loader.list_default_exposed_tools()
-                    mcp_tools = await mcp_manager.list_all_tools()
-                    toggles = config.get("tool_toggles", {}) or {}
-                    mcp_tools = [t for t in mcp_tools if toggles.get(t.get("name", ""), True) is not False]
-                    stop_function = function_tools.STOP_FUNCTION
-                dynamic_tool_names = {t["name"] for t in builtin}
-                tools = function_tools.build_function_tools(builtin, mcp_tools, [stop_function])
-                enabled_tool_names = {t.get("function", {}).get("name") for t in tools if t.get("function", {}).get("name")}
-                # 历史重放允许所有启用工具，避免动态加载过的工具调用在下一轮被降级为纯文本
-                history_tool_names = replay_tool_names | {
-                    str(t.get("name") or "") for t in mcp_tools if t.get("name")
-                }
-            except Exception as exc:  # noqa: BLE001
-                print("[runtime] 构建函数工具失败，降级为正文调用: " + str(exc))
-                tools = []
-                dynamic_tool_names = set()
-                enabled_tool_names = set()
+                except Exception as exc:  # noqa: BLE001
+                    print("[runtime] 构建函数工具失败，降级为正文调用: " + str(exc))
+                    tools = []
+                    dynamic_tool_names = set()
+                    enabled_tool_names = set()
+                    history_tool_names = replay_tool_names
+            else:
                 history_tool_names = replay_tool_names
-        else:
-            history_tool_names = replay_tool_names
-        messages = [{"role": "system", "content": system}]
-        if tools:
-            messages.extend(build_messages_from_history(history, user_input, enabled_tool_names=history_tool_names))
-        else:
-            messages.extend(build_messages_from_history(history, user_input))
+            messages = [{"role": "system", "content": system}]
+            if tools:
+                messages.extend(build_messages_from_history(history, user_input, enabled_tool_names=history_tool_names))
+            else:
+                messages.extend(build_messages_from_history(history, user_input))
         async def _request_once(model_id):
             """对指定模型请求一次；返回 (事件, 正文, 思考, 工具调用, 状态码错误, 致命错误)。
 
@@ -441,7 +476,36 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                     events.append({"event": "error", "message": str(exc2) or stream_error})
             return events, text, thoughts, calls, status_error, fatal_error
 
-        for round_index in range(1, max_rounds + 1):
+        start_round = max(1, int(resume.get("round_index") or 1)) if resumed else 1
+        for round_index in range(start_round, max_rounds + 1):
+            if hook is not None:
+                # 断点 = 本轮 AI 请求之前。崩溃重拉后从这里重新请求模型、
+                # 重新执行本轮工具；已回灌到 messages 的历史轮次不会重跑。
+                hook.checkpoint({
+                    "round_index": round_index,
+                    "messages": copy.deepcopy(messages),
+                    "total_calls": total_calls,
+                    "idle_streak": idle_streak,
+                    "parse_streak": parse_streak,
+                    "chosen_model": chosen_model,
+                    "model_type": model_type,
+                    "provider_id": provider_id,
+                    "model": model,
+                    "user_input": user_input,
+                    "workspace": str(config.workspace_dir()),
+                    "mode": mode,
+                    "skill_names": skill_names,
+                    "selected_skills": selected_skills,
+                    "skill_note": skill_note,
+                    "system": system,
+                    "limits": limits,
+                    "started": started,
+                    "tools": copy.deepcopy(tools),
+                    "enabled_tool_names": sorted(enabled_tool_names),
+                    "dynamic_tool_names": sorted(dynamic_tool_names),
+                    "history_tool_names": sorted(history_tool_names),
+                    "changes": collector.snapshot() or resume_changes,
+                })
             yield {"event": "round", "index": round_index}
             content = ""
             reasoning = ""
@@ -742,6 +806,9 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
         "detail": stop_detail,
         "model": chosen_model,
         "calls": total_calls,
-        "changes": collector.snapshot(),
+        "changes": collector.snapshot() or resume_changes,
         "elapsed_ms": int((time.time() - started) * 1000),
     }
+    # 正常跑完才清除快照；异常/进程崩溃时故意保留，供重拉后的 worker 自动续跑。
+    if hook is not None:
+        hook.clear()

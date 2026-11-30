@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import os
 import secrets
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Annotated
 
@@ -20,18 +22,21 @@ import ai_client
 import config
 import conversation_store
 import daemon
-import interaction
 import mcp_manager
 import prompt_builder
 import skill_loader
 import ws_server
-import agent_runtime  # noqa: F401  # /api/chat 旧 SSE 端点会用到
+from worker_supervisor import WorkerSupervisor
 from tools import loader as tool_loader
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 CHAT_DIR = BASE_DIR / "chat"
 SESSION_FILE = BASE_DIR / ".sessions.json"
+
+# 内部 worker 通道的一次性令牌：只在主进程内存，通过命令行传给 fork 出的子进程，
+# 前端 / 外部客户端无法获取。每次主进程启动都会轮换。
+INTERNAL_TOKEN = secrets.token_urlsafe(32)
 
 app = FastAPI(title="Agents", version="2.0.0")
 
@@ -780,17 +785,32 @@ async def api_chat(request: Request, payload: Annotated[dict, Body()]):
         if not ws_path.is_dir():
             raise HTTPException(status_code=400, detail=f"工作区目录不存在：{ws_path}")
 
+    # 主进程不再执行 agent 循环：交给该会话的独立子进程，SSE 只镜像事件流。
+    tm = ws_server.get_task_manager()
+    if tm is None:
+        raise HTTPException(status_code=503, detail="服务尚未就绪")
+    cid = "sse_" + uuid.uuid4().hex[:12]
+    queue: asyncio.Queue = asyncio.Queue()
+    try:
+        await tm.start(cid, message, history, provider_id, model, workspace,
+                       skills_param, mode, persist=False, queue=queue)
+    except Exception as exc:  # noqa: BLE001
+        tm.unsubscribe(cid, queue)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
     async def event_stream():
         try:
-            with config.use_workspace(workspace):
-                async for event in agent_runtime.run_chat(message, history, provider_id, model, skill_names=skills_param, mode=mode):
-                    yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
-        except Exception as exc:  # noqa: BLE001
-            yield "data: " + json.dumps({"event": "error", "message": str(exc)}, ensure_ascii=False) + "\n\n"
-            yield "data: " + json.dumps({"event": "end", "reason": "error"}, ensure_ascii=False) + "\n\n"
+            while True:
+                kind, data = await queue.get()
+                if kind == "finished":
+                    yield "data: " + json.dumps(
+                        {"event": "end", "reason": data.get("reason") or "completed"},
+                        ensure_ascii=False) + "\n\n"
+                    break
+                if kind == "event":
+                    yield "data: " + json.dumps(data, ensure_ascii=False) + "\n\n"
         finally:
-            # 客户端断开或流程结束：唤醒所有仍挂起的提问，避免工具永远等待
-            interaction.cancel_all("对话流已关闭")
+            tm.unsubscribe(cid, queue)
 
     return StreamingResponse(
         event_stream(),
@@ -804,7 +824,9 @@ async def api_answer_question(qid: str, request: Request, payload: dict = Body(.
     """回答 ask_followup_question 提出的问题（多选时 answer 为字符串数组）。"""
 
     require_auth(request)
-    item = interaction.get(qid)
+    sup = ws_server.get_supervisor()
+    pending = await sup.pending_questions() if sup is not None else []
+    item = next((q for q in pending if str(q.get("id") or "") == qid), None)
     if item is None:
         raise HTTPException(status_code=404, detail="问题不存在或已过期")
     if item.get("answered"):
@@ -818,7 +840,7 @@ async def api_answer_question(qid: str, request: Request, payload: dict = Body(.
         answer = str(answer or "").strip()
         if not answer:
             raise HTTPException(status_code=400, detail="answer 不能为空")
-    if not interaction.resolve(qid, answer):
+    if sup is None or not await sup.answer(qid, answer):
         raise HTTPException(status_code=409, detail="该问题已回答或已关闭")
     return {"ok": True, "answer": answer}
 
@@ -928,6 +950,23 @@ async def api_health():
 # --------------------------------------------------------------------------- #
 
 
+@app.websocket("/internal/worker")
+async def internal_worker_endpoint(websocket: WebSocket):
+    """agent 子进程专用内部通道：需主进程内存中的一次性令牌。"""
+    sup = ws_server.get_supervisor()
+    if sup is None:
+        await websocket.close(code=1013, reason="supervisor not ready")
+        return
+    await sup.serve_connection(websocket)
+
+
+async def _worker_frame_handler(cid: str, kind: str, payload: dict) -> None:
+    """supervisor → ChatTaskManager 的事件桥（延迟解析单例）。"""
+    tm = ws_server.get_task_manager()
+    if tm is not None:
+        await tm.on_worker_frame(cid, kind, payload)
+
+
 @app.websocket("/ws")
 async def ws_endpoint(websocket: WebSocket):
     await ws_server.handle_connection(
@@ -999,8 +1038,24 @@ async def on_startup():
         await mcp_manager.refresh_prompt()
     except Exception as exc:  # noqa: BLE001
         print("[mcp] 初始化失败:", exc)
-    # WS 层初始化
+    # 每对话独立 agent 子进程的监督器（主进程自身不再执行 agent 循环）
+    host = str(config.get("server.host", "127.0.0.1") or "127.0.0.1")
+    if host in ("0.0.0.0", "::", ""):  # noqa: S104
+        host = "127.0.0.1"
+    port = int(config.get("server.port", 6573) or 6573)
+    supervisor = WorkerSupervisor(BASE_DIR, _worker_frame_handler, host, port,
+                                  INTERNAL_TOKEN)
+    # WS 层初始化（把 supervisor 注入会话事件桥）
     ws_server.init(
         auth_checker=_valid_session,
         logout_handler=lambda: None,
+        supervisor=supervisor,
     )
+    await supervisor.start()
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    sup = ws_server.get_supervisor()
+    if sup is not None:
+        await sup.shutdown_all()

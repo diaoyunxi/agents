@@ -16,12 +16,10 @@ from typing import Any, Awaitable, Callable
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-import agent_runtime
 import ai_client
 import config
 import conversation_store
 import git_update
-import interaction
 import mcp_manager
 import prompt_builder
 import skill_loader
@@ -93,44 +91,95 @@ class ConnectionRegistry:
 
 
 class ChatTaskManager:
-    """管理对话任务：后台运行 agent_runtime.run_chat，事件入缓冲并广播，断线不影响任务。"""
+    """管理对话任务：每个会话由一个独立 agent 子进程执行。
 
-    def __init__(self, registry: ConnectionRegistry) -> None:
+    主进程不再运行 agent 循环。supervisor 把 worker 的事件/结束帧交给
+    :meth:`on_worker_frame`；本类负责加 seq、入缓冲、广播，并 fan-out 给内部
+    消费者（会话落盘）与 SSE 订阅者。子进程崩溃重拉时事件流不中断，同一队列
+    继续接收续跑事件，直到 worker 发 finished 才落盘结束。
+    """
+
+    def __init__(self, registry: ConnectionRegistry, supervisor=None) -> None:
         self._registry = registry
+        self._supervisor = supervisor
         self._tasks: dict[str, asyncio.Task] = {}       # conversation_id -> Task
         self._buffers: dict[str, deque] = {}            # conversation_id -> 事件缓冲
         self._seqs: dict[str, int] = {}                  # conversation_id -> seq
         self._running: dict[str, dict] = {}              # conversation_id -> 状态
+        self._queues: dict[str, list[asyncio.Queue]] = {}   # cid -> 订阅队列
+        self._crashed: set[str] = set()
         self._lock = asyncio.Lock()
+
+    def set_supervisor(self, supervisor) -> None:
+        self._supervisor = supervisor
+
+    @property
+    def supervisor(self):
+        return self._supervisor
 
     # ---- 任务生命周期 ----
 
     async def start(self, conversation_id: str, message: str, history: list,
                     provider_id: str = "", model: str = "", workspace: str = "",
-                    skills: list | None = None, mode: str = "") -> str:
-        """启动对话任务（后台运行），返回 session_id。"""
+                    skills: list | None = None, mode: str = "",
+                    persist: bool = True, queue: asyncio.Queue | None = None) -> str:
+        """为该会话拉起/复用 agent 子进程并派发一轮对话，返回 session_id。
+
+        ``persist=False`` 供遗留 SSE 端点使用：不创建会话文件、不落盘消息，
+        避免每次 /api/chat 请求都污染会话列表。``queue`` 允许调用方预先订阅，
+        保证不会错过 start 之后的第一批事件。
+        """
         async with self._lock:
             if conversation_id in self._tasks:
                 raise ValueError(f"对话 {conversation_id} 已有任务在运行")
             self._buffers[conversation_id] = deque(maxlen=BUFFER_SIZE)
             self._seqs[conversation_id] = 0
+            self._crashed.discard(conversation_id)
 
         session_id = uuid.uuid4().hex[:12]
+        stream_queue = queue if queue is not None else asyncio.Queue()
+        async with self._lock:
+            self._queues[conversation_id] = [stream_queue]
+
+        if self._supervisor is None:
+            raise RuntimeError("agent 子进程监督器未初始化")
+
+        # 会话文件仍只由主进程写，避免多进程竞争
+        if persist:
+            if not conversation_store.get(conversation_id):
+                conversation_store.create(
+                    cid=conversation_id, title=message[:24] or "新对话", workspace=workspace)
+            conversation_store.append_message(
+                conversation_id, {"role": "user", "content": message})
+            await self._emit(conversation_id, {
+                "event": "chat.start", "conversation_id": conversation_id,
+                "session_id": session_id, "ts": int(time.time()),
+            })
+
+        payload = {
+            "message": message, "history": history,
+            "provider_id": provider_id, "model": model,
+            "workspace": workspace, "skills": skills, "mode": mode,
+        }
+        ok = await self._supervisor.run(conversation_id, payload, session_id)
+        if not ok:
+            async with self._lock:
+                self._queues.pop(conversation_id, None)
+                self._buffers.pop(conversation_id, None)
+                self._seqs.pop(conversation_id, None)
+            raise RuntimeError("agent 子进程启动失败，请查看 worker_logs/ 下的日志")
+
         task = asyncio.create_task(
-            self._run(conversation_id, session_id, message, history,
-                      provider_id, model, workspace, skills, mode)
-        )
+            self._run(conversation_id, session_id, message, stream_queue, persist))
         async with self._lock:
             self._tasks[conversation_id] = task
             self._running[conversation_id] = {
-                "session_id": session_id,
-                "started_at": time.time(),
-                "status": "running",
+                "session_id": session_id, "started_at": time.time(), "status": "running",
             }
         return session_id
 
     async def stop(self, conversation_id: str) -> bool:
-        """中止对话任务。"""
+        """中止对话任务：取消主进程消费者，并通知子进程停止当前轮。"""
         async with self._lock:
             task = self._tasks.get(conversation_id)
             if task is None or task.done():
@@ -138,6 +187,8 @@ class ChatTaskManager:
             info = self._running.get(conversation_id, {})
             info["status"] = "stopping"
         task.cancel()
+        if self._supervisor is not None:
+            await self._supervisor.stop(conversation_id)
         return True
 
     def is_running(self, conversation_id: str) -> bool:
@@ -153,7 +204,7 @@ class ChatTaskManager:
                 out[cid] = info
         return out
 
-    # ---- 事件处理 ----
+    # ---- 事件桥接 ----
 
     async def _emit(self, conversation_id: str, event: dict) -> None:
         """事件入缓冲并广播（附 seq，保证顺序）。"""
@@ -167,24 +218,51 @@ class ChatTaskManager:
         buf.append(event)
         await self._registry.broadcast(event, conversation_id)
 
-    # ---- 运行任务 ----
+    async def on_worker_frame(self, conversation_id: str, kind: str,
+                              payload: dict) -> None:
+        """supervisor 回调：广播事件并分发给所有订阅队列。"""
+        if kind == "event":
+            payload = dict(payload)
+            payload.setdefault("conversation_id", conversation_id)
+            payload.setdefault("ts", int(time.time()))
+            await self._emit(conversation_id, payload)
+        elif kind == "flush":
+            self._crashed.add(conversation_id)
+        async with self._lock:
+            queues = list(self._queues.get(conversation_id, []))
+        for q in queues:
+            q.put_nowait((kind, payload))
+
+    def subscribe(self, conversation_id: str) -> asyncio.Queue:
+        """供遗留 SSE 端点镜像事件流。"""
+        q: asyncio.Queue = asyncio.Queue()
+        self._queues.setdefault(conversation_id, []).append(q)
+        return q
+
+    def unsubscribe(self, conversation_id: str, q: asyncio.Queue) -> None:
+        queues = self._queues.get(conversation_id)
+        if queues and q in queues:
+            queues.remove(q)
+
+    # ---- 会话落盘消费者 ----
 
     async def _run(self, conversation_id: str, session_id: str, message: str,
-                   history: list, provider_id: str, model: str,
-                   workspace: str, skills: list | None, mode: str = "") -> None:
-        """后台运行 agent_runtime.run_chat，每个事件入缓冲并广播。"""
+                   queue: asyncio.Queue, persist: bool = True) -> None:
+        """消费 worker 事件流，收集并写入会话文件；崩溃续跑期间不结束。"""
         assistant_parts: list[str] = []
         tool_calls: list[dict] = []
         tool_results: list[dict] = []
 
         def _flush(reason: str = "") -> None:
-            """把已收集的 assistant 片段写入会话（正常结束 / 被停止都会调用）。"""
+            """把已收集的 assistant 片段写入会话。"""
             nonlocal assistant_parts, tool_calls, tool_results
-            if not (assistant_parts or tool_calls or tool_results):
+            if not persist or not (assistant_parts or tool_calls or tool_results):
                 return
             content = "".join(assistant_parts)
             if reason == "cancelled" and content:
                 content += "\n\n（任务已停止，以上为中断前生成的部分）"
+            elif reason == "crashed" and content:
+                content += "\n\n（agent 子进程曾异常退出，已自动重拉并从断点续跑）"
             msg: dict = {"role": "assistant", "content": content}
             if tool_calls:
                 msg["tool_calls"] = tool_calls
@@ -194,109 +272,112 @@ class ChatTaskManager:
                 conversation_id, msg, title=message[:24] or "新对话")
             assistant_parts, tool_calls, tool_results = [], [], []
 
+        def _collect(event: dict) -> None:
+            if event.get("event") == "message":
+                assistant_parts.append(event.get("raw", ""))
+            if event.get("event") == "tool_start":
+                call_id = str(event.get("tool_call_id") or "")
+                if not call_id:
+                    call_id = "auto_{0}_{1}".format(len(tool_calls), event.get("ts", 0))
+                tool_calls.append({
+                    "id": call_id, "name": event.get("tool"),
+                    "arguments": event.get("arguments") or {},
+                })
+            if event.get("event") == "tool_end":
+                call_id = str(event.get("tool_call_id") or "")
+                if call_id and not any(c.get("id") == call_id for c in tool_calls):
+                    tool_calls.append({
+                        "id": call_id, "name": event.get("tool"),
+                        "arguments": event.get("arguments") or {},
+                    })
+                tool_results.append({
+                    "tool_call_id": call_id or None,
+                    "tool": event.get("tool"),
+                    "output": event.get("output", ""),
+                    "ok": event.get("ok", False),
+                })
+
         try:
-            if not conversation_store.get(conversation_id):
-                conversation_store.create(
-                    cid=conversation_id, title=message[:24] or "新对话", workspace=workspace)
-            # 追加用户消息（锁内读-改-写，避免和其他进程互相覆盖）
-            conversation_store.append_message(
-                conversation_id, {"role": "user", "content": message})
-
-            # 发 start 事件
-            start_event = {
-                "event": "chat.start",
-                "conversation_id": conversation_id,
-                "session_id": session_id,
-                "ts": int(time.time()),
-            }
-            await self._emit(conversation_id, start_event)
-
-            with config.use_workspace(workspace):
-                async for event in agent_runtime.run_chat(
-                    message, history, provider_id, model, skill_names=skills, mode=mode,
-                ):
-                    # 给事件附加元数据
-                    event = dict(event)
-                    event.setdefault("conversation_id", conversation_id)
-                    event.setdefault("ts", int(time.time()))
-                    await self._emit(conversation_id, event)
-
-                    # 收集 assistant 消息内容
-                    if event.get("event") == "message":
-                        assistant_parts.append(event.get("raw", ""))
-                    if event.get("event") == "tool_start":
-                        call_id = str(event.get("tool_call_id") or "")
-                        if not call_id:
-                            call_id = "auto_{0}_{1}".format(len(tool_calls), event.get("ts", 0))
-                        tool_calls.append({
-                            "id": call_id,
-                            "name": event.get("tool"),
-                            "arguments": event.get("arguments") or {},
+            while True:
+                kind, payload = await queue.get()
+                if kind == "finished":
+                    reason = str(payload.get("reason") or "completed")
+                    if reason == "worker_crashed":
+                        _flush("crashed")
+                        await self._emit(conversation_id, {
+                            "event": "chat.stopped", "conversation_id": conversation_id,
+                            "session_id": session_id, "reason": "worker_crashed",
+                            "ts": int(time.time()),
                         })
-                    if event.get("event") == "tool_end":
-                        call_id = str(event.get("tool_call_id") or "")
-                        if call_id and not any(c.get("id") == call_id for c in tool_calls):
-                            # 拒绝/超限等提前返回只发了 tool_end，补一条 tool_call 保证可配对
-                            tool_calls.append({
-                                "id": call_id,
-                                "name": event.get("tool"),
-                                "arguments": event.get("arguments") or {},
+                        await self._emit(conversation_id, {
+                            "event": "end", "conversation_id": conversation_id,
+                            "session_id": session_id, "reason": "worker_crashed",
+                            "ts": int(time.time()),
+                        })
+                    else:
+                        _flush("cancelled" if reason == "cancelled" else "")
+                        if reason not in ("completed", "cancelled"):
+                            await self._emit(conversation_id, {
+                                "event": "error", "conversation_id": conversation_id,
+                                "session_id": session_id,
+                                "message": "agent 子进程结束: " + reason,
+                                "ts": int(time.time()),
                             })
-                        tool_results.append({
-                            "tool_call_id": call_id or None,
-                            "tool": event.get("tool"),
-                            "output": event.get("output", ""),
-                            "ok": event.get("ok", False),
-                        })
-                    if event.get("event") == "end":
-                        _flush()
+                            await self._emit(conversation_id, {
+                                "event": "end", "conversation_id": conversation_id,
+                                "session_id": session_id, "reason": reason,
+                                "ts": int(time.time()),
+                            })
+                    break
+                if kind != "event":
+                    continue
+                event = dict(payload)
+                event.setdefault("conversation_id", conversation_id)
+                event.setdefault("ts", int(time.time()))
+                # 广播已由 on_worker_frame 完成，这里只做元数据补齐与收集
+                _collect(event)
 
         except asyncio.CancelledError:
             _flush("cancelled")
             async with self._lock:
                 info = self._running.get(conversation_id, {})
                 info["status"] = "cancelled"
-            cancel_event = {
-                "event": "chat.stopped",
-                "conversation_id": conversation_id,
-                "session_id": session_id,
-                "reason": "cancelled",
+            await self._emit(conversation_id, {
+                "event": "chat.stopped", "conversation_id": conversation_id,
+                "session_id": session_id, "reason": "cancelled",
                 "ts": int(time.time()),
-            }
-            await self._emit(conversation_id, cancel_event)
+            })
             raise
         except Exception as exc:  # noqa: BLE001
             _flush("error")
-            error_event = {
-                "event": "error",
-                "conversation_id": conversation_id,
-                "session_id": session_id,
-                "message": str(exc),
-                "ts": int(time.time()),
-            }
-            await self._emit(conversation_id, error_event)
-            end_event = {
-                "event": "end",
-                "conversation_id": conversation_id,
-                "session_id": session_id,
-                "reason": "error",
-                "ts": int(time.time()),
-            }
-            await self._emit(conversation_id, end_event)
+            await self._emit(conversation_id, {
+                "event": "error", "conversation_id": conversation_id,
+                "session_id": session_id, "message": str(exc), "ts": int(time.time()),
+            })
+            await self._emit(conversation_id, {
+                "event": "end", "conversation_id": conversation_id,
+                "session_id": session_id, "reason": "error", "ts": int(time.time()),
+            })
         finally:
             async with self._lock:
                 self._tasks.pop(conversation_id, None)
                 info = self._running.get(conversation_id, {})
                 if info.get("status") != "cancelled":
                     info["status"] = "finished"
-                # 缓冲保留一段时间供重连回放，但不永久占用内存
-                # 简单处理：任务结束后清掉缓冲
+                self._queues.pop(conversation_id, None)
                 self._buffers.pop(conversation_id, None)
                 self._seqs.pop(conversation_id, None)
+                self._crashed.discard(conversation_id)
 
     def buffered_events(self, conversation_id: str) -> list[dict]:
         buf = self._buffers.get(conversation_id)
         return list(buf) if buf else []
+
+    async def pending_questions(self) -> list[dict]:
+        """挂起提问由各 worker 上报；主进程不再持有 interaction._PENDING。"""
+        if self._supervisor is None:
+            return []
+        return await self._supervisor.pending_questions()
 
 
 # --------------------------------------------------------------------------- #
@@ -905,7 +986,7 @@ class OperationDispatcher:
         ok = await self._tm.stop(conversation_id)
         return {"stopped": ok}
 
-    def _chat_attach(self, conn: "Connection", data: dict) -> dict:
+    async def _chat_attach(self, conn: "Connection", data: dict) -> dict:
         """附加到运行中的任务：回放缓冲事件 + 挂起问题 + 运行状态。
 
         用于 CLI/WebUI 重新进入后接管正在执行的对话。连接从未断开（重新打开
@@ -921,16 +1002,8 @@ class OperationDispatcher:
         events.sort(key=lambda e: e.get("seq") or 0)
         still_running = self._tm.is_running(conversation_id) or conversation_id in running
 
-        # interaction 的挂起问题是进程级的；用回放事件标出所属会话，
-        # 让客户端只恢复当前会话的问题，避免误答其它对话的提问。
-        question_cids = {}
-        for event in events:
-            qid = str((event.get("question") or {}).get("id") or "")
-            if qid and event.get("conversation_id"):
-                question_cids[qid] = event["conversation_id"]
-        pending = interaction.pending_questions()
-        for item in pending:
-            item["conversation_id"] = question_cids.get(str(item.get("id") or ""), "")
+        # 挂起问题由各 worker 上报并自带 conversation_id，主进程只做汇总。
+        pending = await self._tm.pending_questions()
 
         return {
             "running": still_running,
@@ -940,9 +1013,11 @@ class OperationDispatcher:
             "conversation": conversation_store.get(conversation_id),
         }
 
-    def _question_answer(self, conn: "Connection", data: dict) -> dict:
+    async def _question_answer(self, conn: "Connection", data: dict) -> dict:
         qid = str(data.get("qid", ""))
-        item = interaction.get(qid)
+        sup = self._tm.supervisor
+        pending = await sup.pending_questions() if sup is not None else []
+        item = next((q for q in pending if str(q.get("id") or "") == qid), None)
         if item is None:
             raise ValueError("问题不存在或已过期")
         if item.get("answered"):
@@ -960,7 +1035,7 @@ class OperationDispatcher:
             answer = str(answer or "").strip()
             if not answer:
                 raise ValueError("answer 不能为空")
-        if not interaction.resolve(qid, answer):
+        if sup is None or not await sup.answer(qid, answer):
             raise ValueError("该问题已回答或已关闭")
         # 广播问题已回答
         asyncio.ensure_future(self._registry.broadcast({
@@ -1241,15 +1316,7 @@ async def handle_connection(websocket: WebSocket,
                     if events:
                         replay["events"] = events
                 if task_manager:
-                    pending = interaction.pending_questions()
-                    question_cids = {}
-                    for event in events:
-                        qid = str((event.get("question") or {}).get("id") or "")
-                        if qid and event.get("conversation_id"):
-                            question_cids[qid] = event["conversation_id"]
-                    for item in pending:
-                        item["conversation_id"] = question_cids.get(str(item.get("id") or ""), "")
-                    replay["pending_questions"] = pending
+                    replay["pending_questions"] = await task_manager.pending_questions()
                     replay["running_tasks"] = task_manager.running_states()
                 await conn.send_json({"op": "reconnect", **replay})
                 continue
@@ -1284,16 +1351,21 @@ async def handle_connection(websocket: WebSocket,
 _registry: ConnectionRegistry | None = None
 _task_manager: ChatTaskManager | None = None
 _dispatcher: OperationDispatcher | None = None
+_supervisor = None
 
 
 def init(auth_checker: Callable[[str], bool],
-         logout_handler: Callable[[], None]) -> tuple[ConnectionRegistry, ChatTaskManager, OperationDispatcher]:
+         logout_handler: Callable[[], None],
+         supervisor=None) -> tuple[ConnectionRegistry, ChatTaskManager, OperationDispatcher]:
     """初始化模块级单例（由 app.py 在 startup 时调用）。"""
-    global _registry, _task_manager, _dispatcher
+    global _registry, _task_manager, _dispatcher, _supervisor
+    _supervisor = supervisor
     _registry = ConnectionRegistry()
-    _task_manager = ChatTaskManager(_registry)
+    _task_manager = ChatTaskManager(_registry, supervisor)
     _dispatcher = OperationDispatcher(_registry, _task_manager)
     _dispatcher._HANDLERS = _dispatcher._build_handlers()
+    if supervisor is not None:
+        _task_manager.set_supervisor(supervisor)
     return _registry, _task_manager, _dispatcher
 
 
@@ -1307,6 +1379,10 @@ def get_task_manager() -> ChatTaskManager | None:
 
 def get_dispatcher() -> OperationDispatcher | None:
     return _dispatcher
+
+
+def get_supervisor():
+    return _supervisor
 
 
 def create_ws_endpoint():

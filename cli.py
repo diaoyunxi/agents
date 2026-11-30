@@ -271,6 +271,10 @@ SETTABLE: dict[str, tuple[str, str]] = {
     "server.host": ("str", "Web 服务监听地址"),
     "server.port": ("int", "Web 服务端口"),
     "ui.theme": ("str", "界面主题（dark / light）"),
+    "worker.idle_ttl": ("int", "agent 子进程空闲回收秒数"),
+    "worker.max_restarts": ("int", "连续崩溃自动重拉上限"),
+    "worker.restart_backoff": ("float", "崩溃重拉退避基数（秒）"),
+    "worker.restart_cap": ("float", "崩溃重拉退避上限（秒）"),
     "ui.browser": ("str", "窗口模式（embedded / system / none）"),
     "ui.window.width": ("int", "内置窗口宽度"),
     "ui.window.height": ("int", "内置窗口高度"),
@@ -1883,6 +1887,10 @@ class CLI:
         win = (cfg.get("ui") or {}).get("window") or {}
         print("  {0:<22} {1}x{2} · {3}".format(
             "ui.window", win.get("width"), win.get("height"), win.get("title")))
+        section("每对话子进程")
+        for key in ("idle_ttl", "max_restarts", "restart_backoff", "restart_cap"):
+            print("  {0:<22} {1}".format("worker." + key,
+                                         (cfg.get("worker") or {}).get(key)))
         section("其它")
         print("  提供商 {0} · 工具开关 {1} · 自定义 Prompt {2} · MCP {3}".format(
             len(cfg.get("providers") or []), len(cfg.get("tool_toggles") or {}),

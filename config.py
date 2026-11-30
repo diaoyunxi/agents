@@ -63,6 +63,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_results": 8,
         "timeout": 20,
     },
+    "worker": {
+        "idle_ttl": 600,          # 空闲多少秒后回收子进程（下条消息再拉起）
+        "max_restarts": 5,        # 连续崩溃重拉上限，超过则停止自动重拉
+        "restart_backoff": 1.0,   # 崩溃重拉指数退避基数（秒）：1/2/4/8/16...
+        "restart_cap": 60.0,      # 单次退避上限（秒）
+    },
     "ui": {
         "theme": "dark",
         # embedded=内置轻量 WebView 窗口；system=显式回退系统浏览器；none=不弹窗

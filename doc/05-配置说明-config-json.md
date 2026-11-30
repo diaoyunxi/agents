@@ -17,6 +17,7 @@
 | `mcp_servers` | MCP 服务器：`name`、`command`、`args`、`env`、`cwd`、`enabled` |
 | `web_search` | 联网搜索：`provider`（duckduckgo/brave/tavily）、`api_key`、`max_results`、`timeout` |
 | `ui` | `theme`；`browser`（`embedded` 内置轻量 WebView 窗口 / `system` 显式回退系统浏览器 / `none` 不弹窗，默认 `embedded`）；`window`（`width`、`height`、`title`）。无图形界面或缺少运行库时只打印 URL，不回退系统浏览器 |
+| `worker` | 每对话子进程：`idle_ttl`（空闲回收秒数，默认 600）、`max_restarts`（连续崩溃重拉上限，默认 5）、`restart_backoff`（重拉退避基数秒，默认 1.0，按 1/2/4/8/16… 递增）、`restart_cap`（单次退避上限秒，默认 60） |
 
 ### 模型类型（model_type）
 
