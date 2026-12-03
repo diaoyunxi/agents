@@ -18,6 +18,17 @@
 | `web_search` | 联网搜索：`provider`（duckduckgo/brave/tavily）、`api_key`、`max_results`、`timeout` |
 | `ui` | `theme`；`browser`（`embedded` 内置轻量 WebView 窗口 / `system` 显式回退系统浏览器 / `none` 不弹窗，默认 `embedded`）；`window`（`width`、`height`、`title`）。无图形界面或缺少运行库时只打印 URL，不回退系统浏览器 |
 | `worker` | 每对话子进程：`idle_ttl`（空闲回收秒数，默认 600）、`max_restarts`（连续崩溃重拉上限，默认 5）、`restart_backoff`（重拉退避基数秒，默认 1.0，按 1/2/4/8/16… 递增）、`restart_cap`（单次退避上限秒，默认 60） |
+| `compression` | 代码式上下文压缩：`enabled`（默认 true）、`context_window`（设定的上下文长度，估算 token，默认 128000）、`trigger_ratio`（占比阈值，默认 0.8，与 context_window 相乘）、`trigger_chars`（绝对字符阈值，0=关闭；两个阈值任一命中即触发）、`keep_recent_tool_rounds`（保留最近几轮工具结果全文，默认 2）、`max_output_chars`（单条工具输出上限，默认 2000）、`dedupe`（折叠重复消息/重复输出，默认 true）、`min_gain_ratio`（收益低于此比例则不改写，默认 0.05） |
+
+### 自动压缩的行为与边界
+
+- 触发时机：`run_chat` 每轮请求模型之前；压缩是**原地替换** `messages`，不额外发起任何模型请求，因此不影响 429 退避、故障切换与工具执行次数。
+- 丢已消费结果：历史轮次 `role=tool` 消息的 content 换成占位，但**保留 `role` 与 `tool_call_id`**（删掉会被 OpenAI 接口拒绝）；正文调用路径的「[工具执行结果]」块同理。最近 `keep_recent_tool_rounds` 轮保留全文（只截断超长输出、剥 base64 图片）。
+- 去重：完全重复的消息折叠；带 `tool_calls` 的 assistant 与最后一条用户输入永不删除。
+- 剥固定模板：idle 续推提醒整条删除，工具结果块的包装行/解析错误指南删掉，system 末尾的工作区目录清单替换为一行占位（模型可调用 `list_dir` 重新查看），多模态 `image_url` 的 base64 剥掉。
+- 长度按 `字符数 // 4` 近似 token（中英文混合的粗略值），不是精确窗口计数；真正的硬上限仍由模型接口决定。建议按所用模型窗口调整 `context_window`，例如 `/set compression.context_window 32000`、`/set compression.trigger_ratio 0.7`，或直接设绝对阈值 `/set compression.trigger_chars 60000`。
+- 压缩后会广播一条 `limit` 事件（Web/CLI 显示一行提示），并把统计写进 `.worker_state/` 快照；收益低于 `min_gain_ratio` 时不改写上下文。
+- 代价：被压缩的历史工具结果只剩占位，模型无法再回看原文；需要原文时应重新调用工具。
 
 ### 模型类型（model_type）
 

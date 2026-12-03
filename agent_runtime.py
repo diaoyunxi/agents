@@ -14,6 +14,7 @@ import uuid
 
 import ai_client
 import config
+import context_compressor
 import function_tools
 import interaction
 import mcp_manager
@@ -478,10 +479,17 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
 
         start_round = max(1, int(resume.get("round_index") or 1)) if resumed else 1
         for round_index in range(start_round, max_rounds + 1):
+            # 自动压缩：纯代码裁剪，达到设定长度/占比才触发；不额外调用模型。
+            # 必须在 AI 请求之前原地替换 messages（闭包引用同一对象），快照也写压缩后的。
+            compressed = context_compressor.maybe_compress(messages)
+            if compressed.get("applied"):
+                yield {"event": "limit", "message": context_compressor.describe(compressed)}
+                print("[compression] " + context_compressor.describe(compressed))
             if hook is not None:
                 # 断点 = 本轮 AI 请求之前。崩溃重拉后从这里重新请求模型、
                 # 重新执行本轮工具；已回灌到 messages 的历史轮次不会重跑。
                 hook.checkpoint({
+                    "compression": compressed,
                     "round_index": round_index,
                     "messages": copy.deepcopy(messages),
                     "total_calls": total_calls,

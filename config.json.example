@@ -30,6 +30,16 @@
     "require_confirmation": []
   },
   "mcp_servers": [],
+  "compression": {
+    "enabled": true,
+    "context_window": 128000,
+    "trigger_ratio": 0.8,
+    "trigger_chars": 0,
+    "keep_recent_tool_rounds": 2,
+    "max_output_chars": 2000,
+    "dedupe": true,
+    "min_gain_ratio": 0.05
+  },
   "worker": {
     "idle_ttl": 600,
     "max_restarts": 5,

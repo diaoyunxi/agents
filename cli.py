@@ -271,6 +271,14 @@ SETTABLE: dict[str, tuple[str, str]] = {
     "server.host": ("str", "Web 服务监听地址"),
     "server.port": ("int", "Web 服务端口"),
     "ui.theme": ("str", "界面主题（dark / light）"),
+    "compression.enabled": ("bool", "启用代码式上下文压缩"),
+    "compression.context_window": ("int", "设定的上下文长度（估算 token）"),
+    "compression.trigger_ratio": ("float", "触发压缩的上下文占比（0~1）"),
+    "compression.trigger_chars": ("int", "触发压缩的绝对字符数（0=关闭）"),
+    "compression.keep_recent_tool_rounds": ("int", "保留最近几轮工具结果全文"),
+    "compression.max_output_chars": ("int", "单条工具输出保留上限"),
+    "compression.dedupe": ("bool", "折叠重复消息与重复工具输出"),
+    "compression.min_gain_ratio": ("float", "压缩收益低于此比例则不改写"),
     "worker.idle_ttl": ("int", "agent 子进程空闲回收秒数"),
     "worker.max_restarts": ("int", "连续崩溃自动重拉上限"),
     "worker.restart_backoff": ("float", "崩溃重拉退避基数（秒）"),
@@ -1887,6 +1895,11 @@ class CLI:
         win = (cfg.get("ui") or {}).get("window") or {}
         print("  {0:<22} {1}x{2} · {3}".format(
             "ui.window", win.get("width"), win.get("height"), win.get("title")))
+        section("上下文压缩")
+        for key in ("enabled", "context_window", "trigger_ratio", "trigger_chars",
+                    "keep_recent_tool_rounds", "max_output_chars", "dedupe", "min_gain_ratio"):
+            print("  {0:<28} {1}".format("compression." + key,
+                                         (cfg.get("compression") or {}).get(key)))
         section("每对话子进程")
         for key in ("idle_ttl", "max_restarts", "restart_backoff", "restart_cap"):
             print("  {0:<22} {1}".format("worker." + key,
