@@ -340,7 +340,7 @@ class WorkerEndToEndTests(unittest.IsolatedAsyncioTestCase):
             import conversation_store
             conversation_store.delete(self.cid)
             for rel in (".worker_state", "worker_logs"):
-                for suffix in (".json", ".log"):
+                for suffix in (".json", ".pending.json", ".log"):
                     (BASE_DIR / rel / (wsup._safe(self.cid) + suffix)).unlink(missing_ok=True)
         for name, data in self.backups.items():
             path = BASE_DIR / name

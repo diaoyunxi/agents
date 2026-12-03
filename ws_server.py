@@ -10,11 +10,14 @@ import json
 import secrets
 import time
 import uuid
-from dataclasses import dataclass, field
 from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import WebSocket, WebSocketDisconnect
+
+from chat_persistence import ChatCollector, clear_pending, pending_path
 
 import ai_client
 import config
@@ -33,6 +36,7 @@ from tools import loader as tool_loader
 
 BUFFER_SIZE = 200          # 每会话事件缓冲长度（重连回放）
 PING_INTERVAL = 30.0      # 心跳间隔（秒）
+BASE_DIR = Path(__file__).resolve().parent
 
 
 # --------------------------------------------------------------------------- #
@@ -107,7 +111,6 @@ class ChatTaskManager:
         self._seqs: dict[str, int] = {}                  # conversation_id -> seq
         self._running: dict[str, dict] = {}              # conversation_id -> 状态
         self._queues: dict[str, list[asyncio.Queue]] = {}   # cid -> 订阅队列
-        self._crashed: set[str] = set()
         self._lock = asyncio.Lock()
 
     def set_supervisor(self, supervisor) -> None:
@@ -134,7 +137,6 @@ class ChatTaskManager:
                 raise ValueError(f"对话 {conversation_id} 已有任务在运行")
             self._buffers[conversation_id] = deque(maxlen=BUFFER_SIZE)
             self._seqs[conversation_id] = 0
-            self._crashed.discard(conversation_id)
 
         session_id = uuid.uuid4().hex[:12]
         stream_queue = queue if queue is not None else asyncio.Queue()
@@ -146,9 +148,17 @@ class ChatTaskManager:
 
         # 会话文件仍只由主进程写，避免多进程竞争
         if persist:
+            checkpoint = pending_path(BASE_DIR, conversation_id)
+            leftover = ChatCollector.restore(checkpoint)
+            clear_pending(checkpoint)
             if not conversation_store.get(conversation_id):
                 conversation_store.create(
                     cid=conversation_id, title=message[:24] or "新对话", workspace=workspace)
+            if leftover is not None:
+                # 上次主进程在生成中途意外退出：前端已看到的文本先补写，再接新消息
+                conversation_store.append_message(
+                    conversation_id, leftover.build_message("interrupted"),
+                    title=message[:24] or "新对话")
             conversation_store.append_message(
                 conversation_id, {"role": "user", "content": message})
             await self._emit(conversation_id, {
@@ -226,8 +236,7 @@ class ChatTaskManager:
             payload.setdefault("conversation_id", conversation_id)
             payload.setdefault("ts", int(time.time()))
             await self._emit(conversation_id, payload)
-        elif kind == "flush":
-            self._crashed.add(conversation_id)
+        # kind == "flush"：崩溃重拉前由 supervisor 发出，交给 _run 立即落盘
         async with self._lock:
             queues = list(self._queues.get(conversation_id, []))
         for q in queues:
@@ -249,116 +258,103 @@ class ChatTaskManager:
     async def _run(self, conversation_id: str, session_id: str, message: str,
                    queue: asyncio.Queue, persist: bool = True) -> None:
         """消费 worker 事件流，收集并写入会话文件；崩溃续跑期间不结束。"""
-        assistant_parts: list[str] = []
-        tool_calls: list[dict] = []
-        tool_results: list[dict] = []
+        collector = ChatCollector()
+        checkpoint = pending_path(BASE_DIR, conversation_id)
 
         def _flush(reason: str = "") -> None:
-            """把已收集的 assistant 片段写入会话。"""
-            nonlocal assistant_parts, tool_calls, tool_results
-            if not persist or not (assistant_parts or tool_calls or tool_results):
-                return
-            content = "".join(assistant_parts)
-            if reason == "cancelled" and content:
-                content += "\n\n（任务已停止，以上为中断前生成的部分）"
-            elif reason == "crashed" and content:
-                content += "\n\n（agent 子进程曾异常退出，已自动重拉并从断点续跑）"
-            msg: dict = {"role": "assistant", "content": content}
-            if tool_calls:
-                msg["tool_calls"] = tool_calls
-            if tool_results:
-                msg["tool_results"] = tool_results
-            conversation_store.append_message(
-                conversation_id, msg, title=message[:24] or "新对话")
-            assistant_parts, tool_calls, tool_results = [], [], []
+            """落盘当前段落并清空收集器；flush 后事件另起一段，避免续跑重复累加。"""
+            if persist and collector.has_content():
+                conversation_store.append_message(
+                    conversation_id, collector.build_message(reason),
+                    title=message[:24] or "新对话")
+            collector.reset()
+            clear_pending(checkpoint)
 
-        def _collect(event: dict) -> None:
-            if event.get("event") == "message":
-                assistant_parts.append(event.get("raw", ""))
-            if event.get("event") == "tool_start":
-                call_id = str(event.get("tool_call_id") or "")
-                if not call_id:
-                    call_id = "auto_{0}_{1}".format(len(tool_calls), event.get("ts", 0))
-                tool_calls.append({
-                    "id": call_id, "name": event.get("tool"),
-                    "arguments": event.get("arguments") or {},
-                })
-            if event.get("event") == "tool_end":
-                call_id = str(event.get("tool_call_id") or "")
-                if call_id and not any(c.get("id") == call_id for c in tool_calls):
-                    tool_calls.append({
-                        "id": call_id, "name": event.get("tool"),
-                        "arguments": event.get("arguments") or {},
-                    })
-                tool_results.append({
-                    "tool_call_id": call_id or None,
-                    "tool": event.get("tool"),
-                    "output": event.get("output", ""),
-                    "ok": event.get("ok", False),
-                })
+        async def _local(event: dict) -> None:
+            """主进程自己生成的事件：广播给前端的同时也送进收集器。
+
+            否则 `_run` 里直接 `_emit` 的 error 文本只会出现在前端，
+            不会写进会话文件（又一处「只传前端」的漏写）。
+            """
+            collector.collect(event)
+            await self._emit(conversation_id, event)
+            if persist:
+                collector.persist(checkpoint)
 
         try:
             while True:
                 kind, payload = await queue.get()
+                if kind == "flush":
+                    # 子进程崩溃重拉前：先把已推给前端的内容落盘。断点轮会被
+                    # 重新请求，这里清空收集器可避免文件里出现两份相同文本。
+                    _flush("crashed")
+                    continue
                 if kind == "finished":
                     reason = str(payload.get("reason") or "completed")
                     if reason == "worker_crashed":
-                        _flush("crashed")
-                        await self._emit(conversation_id, {
+                        # 连续崩溃已达上限、不再重拉；把最后的错误提示也落盘
+                        await _local({
                             "event": "chat.stopped", "conversation_id": conversation_id,
                             "session_id": session_id, "reason": "worker_crashed",
                             "ts": int(time.time()),
                         })
-                        await self._emit(conversation_id, {
+                        await _local({
                             "event": "end", "conversation_id": conversation_id,
                             "session_id": session_id, "reason": "worker_crashed",
                             "ts": int(time.time()),
                         })
+                        _flush("abandoned")
                     else:
-                        _flush("cancelled" if reason == "cancelled" else "")
                         if reason not in ("completed", "cancelled"):
-                            await self._emit(conversation_id, {
+                            await _local({
                                 "event": "error", "conversation_id": conversation_id,
                                 "session_id": session_id,
                                 "message": "agent 子进程结束: " + reason,
                                 "ts": int(time.time()),
                             })
-                            await self._emit(conversation_id, {
+                            await _local({
                                 "event": "end", "conversation_id": conversation_id,
                                 "session_id": session_id, "reason": reason,
                                 "ts": int(time.time()),
                             })
+                        _flush("cancelled" if reason == "cancelled" else "")
                     break
                 if kind != "event":
                     continue
                 event = dict(payload)
                 event.setdefault("conversation_id", conversation_id)
                 event.setdefault("ts", int(time.time()))
-                # 广播已由 on_worker_frame 完成，这里只做元数据补齐与收集
-                _collect(event)
+                # 广播已由 on_worker_frame 完成，这里只做元数据补齐与收集。
+                # delta（流式分片）也必须进收集器：只有 message.raw 的话，
+                # 流式到一半被停止/崩溃时前端已显示的文本会丢。
+                collector.collect(event)
+                if persist:
+                    # 原子写检查点，主进程意外退出后下次同会话新消息可补写。
+                    collector.persist(checkpoint)
 
         except asyncio.CancelledError:
-            _flush("cancelled")
             async with self._lock:
                 info = self._running.get(conversation_id, {})
                 info["status"] = "cancelled"
-            await self._emit(conversation_id, {
+            await _local({
                 "event": "chat.stopped", "conversation_id": conversation_id,
                 "session_id": session_id, "reason": "cancelled",
                 "ts": int(time.time()),
             })
+            _flush("cancelled")
             raise
         except Exception as exc:  # noqa: BLE001
-            _flush("error")
-            await self._emit(conversation_id, {
+            await _local({
                 "event": "error", "conversation_id": conversation_id,
                 "session_id": session_id, "message": str(exc), "ts": int(time.time()),
             })
-            await self._emit(conversation_id, {
+            await _local({
                 "event": "end", "conversation_id": conversation_id,
                 "session_id": session_id, "reason": "error", "ts": int(time.time()),
             })
+            _flush("error")
         finally:
+            clear_pending(checkpoint)
             async with self._lock:
                 self._tasks.pop(conversation_id, None)
                 info = self._running.get(conversation_id, {})
@@ -367,7 +363,6 @@ class ChatTaskManager:
                 self._queues.pop(conversation_id, None)
                 self._buffers.pop(conversation_id, None)
                 self._seqs.pop(conversation_id, None)
-                self._crashed.discard(conversation_id)
 
     def buffered_events(self, conversation_id: str) -> list[dict]:
         buf = self._buffers.get(conversation_id)
