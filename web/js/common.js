@@ -21,7 +21,8 @@ function now() {
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 /** 安全读取复选框状态：元素不存在时返回 false（避免 null.checked 报错）。 */
@@ -39,7 +40,12 @@ function setChecked(id, value) {
 function inline(text) {
   let out = escapeHtml(text);
   out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  // out 已完成 HTML 转义（含引号），此处只做协议白名单，不再二次转义
+  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function (_match, label, href) {
+    const url = String(href).trim();
+    if (!/^(https?:\/\/|mailto:|\/|#)/i.test(url)) return label;
+    return '<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>';
+  });
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
   out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
