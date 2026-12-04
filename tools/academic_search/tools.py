@@ -20,7 +20,7 @@ PARAMETERS = {
     "required": ["query"],
 }
 
-ARXIV_API = "http://export.arxiv.org/api/query"
+ARXIV_API = "https://export.arxiv.org/api/query"
 
 
 def _arxiv(query: str, max_results: int, category: str, timeout: int) -> tuple[list[dict], str]:
@@ -28,9 +28,13 @@ def _arxiv(query: str, max_results: int, category: str, timeout: int) -> tuple[l
     if category:
         terms.append(f"cat:{category}")
     search_query = " AND ".join(terms) if terms else "all:''"
-    url = f"{ARXIV_API}?search_query={search_query}&start=0&max_results={max_results}"
     try:
-        resp = httpx.get(url, timeout=timeout, follow_redirects=True)
+        # 关键词常含空格、冒号、& 等字符，直接拼进 URL 会破坏查询串；
+        # 交给 httpx 的 params 做百分号编码，同时改用 https 端点。
+        resp = httpx.get(ARXIV_API,
+                         params={"search_query": search_query, "start": 0,
+                                 "max_results": max_results},
+                         timeout=timeout, follow_redirects=True)
         if resp.status_code >= 400:
             return [], f"HTTP {resp.status_code}"
         ns = {"atom": "http://www.w3.org/2005/Atom"}
@@ -75,9 +79,16 @@ def _pubmed(query: str, max_results: int, timeout: int) -> tuple[list[dict], str
         esummary = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
         resp2 = httpx.get(esummary, params={"db": "pubmed", "id": ",".join(ids),
                                              "retmode": "json", **({"api_key": api_key} if api_key else {})}, timeout=timeout)
+        payload = resp2.json()
+        result_map = payload.get("result", {}) or {}
+        # esummary 的 result 除条目外还含 "uids" 等元数据键；
+        # 直接遍历整个 dict 会把 list 当条目，触发 AttributeError 使 PubMed 分支整体失效。
+        uids = result_map.get("uids") or [k for k in result_map if k != "uids"]
         results = []
-        for i in (resp2.json().get("result", {}) or {}):
-            r = resp2.json()["result"][i]
+        for i in uids:
+            r = result_map.get(i)
+            if not isinstance(r, dict):
+                continue
             results.append({
                 "title": " ".join((r.get("title") or "").split()),
                 "url": f"https://pubmed.ncbi.nlm.nih.gov/{i}/",
