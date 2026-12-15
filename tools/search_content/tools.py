@@ -55,9 +55,9 @@ def _rg_binary() -> str | None:
     return shutil.which("rg") or shutil.which("ripgrep")
 
 
-def _run_ripgrep(pattern: str, base: Path, glob: str | None, ignore_case: bool,
+def _run_ripgrep(rg: str, pattern: str, base: Path, glob: str | None, ignore_case: bool,
                  before: int, after: int, mode: str, max_results: int) -> dict:
-    cmd = ["--no-messages", "--no-heading", "-n", "--color", "never"]
+    cmd = [rg, "--no-messages", "--no-heading", "-n", "--color", "never"]
     if ignore_case:
         cmd.append("-i")
     if glob:
@@ -67,7 +67,7 @@ def _run_ripgrep(pattern: str, base: Path, glob: str | None, ignore_case: bool,
     elif mode == "count":
         cmd.append("--count")
     else:
-        cmd.append("--max-columns", "400")
+        cmd += ["--max-columns", "400"]
     if before:
         cmd += ["--before-context", str(before)]
     if after:
@@ -260,7 +260,7 @@ def run(pattern: str, path: str = ".", glob: str | None = None, caseSensitive: b
 
     rg = _rg_binary()
     if rg:
-        result = _run_ripgrep(pattern, base, glob, ignore_case, before, after, mode, max_results)
+        result = _run_ripgrep(rg, pattern, base, glob, ignore_case, before, after, mode, max_results)
         if result.get("ok", True):
             header = f"[ripgrep] 模式: {pattern} | 范围: {relative(base) or '.'}"
             body = result.get("output", "")
