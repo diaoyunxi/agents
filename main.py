@@ -9,7 +9,10 @@ from __future__ import annotations
 import os
 import sys
 import threading
-import webbrowser
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
 
 import uvicorn
 
@@ -41,10 +44,98 @@ def _print_usage() -> None:
     print("                        action: start|stop|restart|status")
     print("  -h, --help            显示本帮助并退出")
     print()
+    print("Web 服务端口就绪后会打开内置轻量窗口（ui.browser 可改为 system / none）。")
+    print()
     print("示例:")
     print("  python3 main.py")
     print("  python3 main.py tui")
     print("  python3 main.py daemon status")
+
+
+def _health_host(host: str) -> str:
+    """0.0.0.0 / :: 是监听地址，探活要换成可连接的本机地址。"""
+    return "127.0.0.1" if host in ("0.0.0.0", "::", "") else host  # noqa: S104
+
+
+def _wait_health(
+    host: str,
+    port: int,
+    timeout: float = 20.0,
+    stopped: Callable[[], bool] | None = None,
+) -> bool:
+    """轮询 /api/health，确认端口真正监听并可用后才允许开窗。"""
+    url = f"http://{_health_host(host)}:{port}/api/health"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if stopped is not None and stopped():
+            return False
+        try:
+            # URL 由本机 host/port 固定构造，仅访问本服务的 /api/health。
+            with urllib.request.urlopen(url, timeout=0.5) as resp:
+                if resp.status == 200:
+                    return True
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def _serve_with_window(host: str, port: int, url: str) -> None:
+    """前台 Web 模式：服务跑在后台线程，主线程跑 GUI 消息循环。
+
+    pywebview 的 GUI 循环必须位于主线程且是阻塞的，关窗后设置 should_exit
+    让 uvicorn 优雅退出，因此前台模式下「关窗 = 停服务」。
+    """
+    from embedded_browser import open_window
+
+    class _ThreadedServer(uvicorn.Server):
+        def install_signal_handlers(self) -> None:
+            # 子线程不允许注册信号处理器；Ctrl+C 由主线程处理。
+            return None
+
+    server = _ThreadedServer(
+        uvicorn.Config("app:app", host=host, port=port, reload=False, log_level="info")
+    )
+    thread = threading.Thread(target=server.run, name="uvicorn", daemon=True)
+    thread.start()
+    try:
+        if not _wait_health(host, port, 20.0, lambda: not thread.is_alive() or server.should_exit):
+            print("[内置窗口] 服务未在 20 秒内就绪，请查看启动日志；地址: " + url)
+            return
+        try:
+            ok = open_window(url)
+        except KeyboardInterrupt:
+            ok = True
+        if not ok:
+            # 运行时才发现 WebView 不可用：只打印地址，服务继续跑，Ctrl+C 退出。
+            print("服务仍在运行: " + url + "（Ctrl+C 退出）")
+            try:
+                while thread.is_alive():
+                    thread.join(0.2)
+            except KeyboardInterrupt:
+                pass
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+def _serve(host: str, port: int, url: str) -> None:
+    """按 ui.browser 决定窗口形态；无 GUI / 纯服务模式都不弹系统浏览器。"""
+    from embedded_browser import gui_available, mode
+
+    if not os.environ.get("AGENTS_NO_BROWSER"):
+        browser_mode = mode()
+        if browser_mode == "system":
+            # 显式逃生开关：恢复旧行为，仍由前台服务线程承载。
+            import webbrowser
+
+            threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        elif browser_mode == "embedded":
+            if gui_available():
+                _serve_with_window(host, port, url)
+                return
+            print("[内置窗口] 未检测到图形界面或 pywebview 运行库，仅启动服务: " + url)
+    uvicorn.run("app:app", host=host, port=port, reload=False, log_level="info")
 
 
 def main() -> None:
@@ -95,7 +186,8 @@ def main() -> None:
     host = server.get("host", "127.0.0.1")
     port = int(server.get("port", 6573))
     _check_workspace(cfg)
-    url = "http://{0}:{1}/".format("localhost" if host in ("0.0.0.0", "127.0.0.1") else host, port)
+    display_host = "localhost" if host in ("0.0.0.0", "127.0.0.1") else host  # noqa: S104
+    url = f"http://{display_host}:{port}/"
     auth = cfg.get("auth", {})
     print("=" * 62)
     print(" Agents 已启动: " + url)
@@ -103,11 +195,7 @@ def main() -> None:
         print(" 初始账号: " + str(auth.get("username", "admin")) + " / " + str(auth.get("password", "(已自动生成)")))
         print(" 请尽快在设置页面中修改默认密码！")
     print("=" * 62)
-    # 自动更新重启时由 updater.py 设置此变量，避免重复弹出浏览器
-    if not os.environ.get("AGENTS_NO_BROWSER"):
-        # 延迟 1 秒再开浏览器，确保服务已就绪
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    uvicorn.run("app:app", host=host, port=port, reload=False, log_level="info")
+    _serve(host, port, url)
 
 
 if __name__ == "__main__":
