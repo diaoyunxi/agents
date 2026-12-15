@@ -20,7 +20,7 @@ Red → Green → Refactor. No implementation before a failing test.
 
 ## Rules
 - One behavior per test; name it to state intent.
-- If you cannot express the behavior as a test, stop and clarify the spec first.
+- If you cannot express the behavior as a test, pause and clarify the spec first; do not end the task.
 - Keep tests fast and deterministic; isolate external I/O.
 
 ## Stop conditions
