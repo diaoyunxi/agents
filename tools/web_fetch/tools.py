@@ -44,6 +44,8 @@ class _HTMLToMarkdown(HTMLParser):
         self.description = ""
         self._in_title = False
         self._row: list[str] | None = None
+        # 当前单元格开始时 self.parts 的长度，用于在结束标签处只取出本格文本
+        self._cell_start: int | None = None
 
     # ---- helpers ----
     def _emit(self, text: str) -> None:
@@ -52,6 +54,18 @@ class _HTMLToMarkdown(HTMLParser):
 
     def _text(self) -> str:
         return "".join(self.parts)
+
+    def _trim_trailing_space(self) -> bool:
+        """去掉 handle_data 追加的尾随空格，返回是否真的修剪过。
+
+        ``<strong>bold</strong>`` 的数据段是 ``"bold "``，若不处理会得到
+        ``**bold **`` 这种错误 Markdown；修剪过的空格需在闭合标记后补回，
+        否则 ``**bold**and`` 又会把相邻文字粘在一起。
+        """
+        if self.parts and self.parts[-1].endswith(" "):
+            self.parts[-1] = self.parts[-1].rstrip(" ")
+            return True
+        return False
 
     # ---- tags ----
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -92,6 +106,10 @@ class _HTMLToMarkdown(HTMLParser):
             self._emit("\n\n```\n")
         elif tag == "code" and not self.in_pre:
             self._emit("`")
+        elif tag in ("strong", "b"):
+            self._emit("**")
+        elif tag in ("em", "i"):
+            self._emit("*")
         elif tag == "blockquote":
             self._emit("\n\n> ")
         elif tag == "a":
@@ -102,7 +120,9 @@ class _HTMLToMarkdown(HTMLParser):
                 self._emit(f"![{attr.get('alt', '')}]({src})")
         elif tag in ("td", "th"):
             self._row = self._row if self._row is not None else []
-            self._emit(" ")
+            # 只记录起点：单元格文本仍由 handle_data 写入 parts，
+            # 结束时取出并从 parts 移除，避免同一内容被输出两次。
+            self._cell_start = len(self.parts)
 
     def handle_endtag(self, tag: str) -> None:
         if tag in SKIP_TAGS:
@@ -121,11 +141,14 @@ class _HTMLToMarkdown(HTMLParser):
             self.in_pre = max(0, self.in_pre - 1)
             self._emit("\n```\n\n")
         elif tag == "code" and not self.in_pre:
-            self._emit("`")
+            had_space = self._trim_trailing_space()
+            self._emit("`" + (" " if had_space else ""))
         elif tag in ("strong", "b"):
-            self._emit("**")
+            had_space = self._trim_trailing_space()
+            self._emit("**" + (" " if had_space else ""))
         elif tag in ("em", "i"):
-            self._emit("*")
+            had_space = self._trim_trailing_space()
+            self._emit("*" + (" " if had_space else ""))
         elif tag in ("ul", "ol"):
             if self.list_stack:
                 self.list_stack.pop()
@@ -139,9 +162,15 @@ class _HTMLToMarkdown(HTMLParser):
             if text:
                 full = urljoin(self.base_url, href) if href else ""
                 self._emit(f"[{text}]({full})" if full else text)
+            # handle_data 给每段普通文本加了尾随空格，链接这里补齐，
+            # 否则会与紧随其后的文字粘连（"...](...)now."）。
+            self._emit(" ")
         elif tag in ("td", "th"):
-            if self._row is not None:
-                self._row.append("".join(self.parts).strip()[-80:])
+            if self._row is not None and self._cell_start is not None:
+                cell = "".join(self.parts[self._cell_start:]).strip()
+                del self.parts[self._cell_start:]
+                self._row.append(cell[:80])
+                self._cell_start = None
         elif tag == "tr":
             if self._row:
                 self._emit(" | ".join(c for c in self._row if c) + "\n")

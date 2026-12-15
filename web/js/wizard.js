@@ -1,30 +1,20 @@
 /* 登录 + 新手引导：通过 WebSocket 发送请求。 */
 
 let state = { step: 0, providerId: '', models: [], auth: null };
-let _authResult = false;
 
 
 async function boot() {
   let status = { authenticated: false, has_providers: false, active_model: '' };
 
-  // 等 WS 认证结果（有 token 时后端会返回 auth_result.ok）
-  await new Promise(function (resolve) {
-    let settled = false;
-    const finish = function () { if (!settled) { settled = true; resolve(); } };
-    if (_authResult || document.cookie.match(/agents_token=/)) finish();
-    else ws.on('auth_result', function (data) { _authResult = data.ok; finish(); });
-    setTimeout(finish, 1500); // 兜底超时
-  });
-
-  if (_authResult) {
-    try {
-      const cfg = await ws.call('config.get');
-      status.authenticated = true;
-      status.has_providers = (cfg.providers || []).length > 0;
-      status.active_model = cfg.ai && cfg.ai.active_model || '';
-    } catch (e) {
-      // config.get 失败则按未认证处理
-    }
+  // 会话 cookie 由后端以 HttpOnly 设置，前端读不到；改用一次需要认证的
+  // WebSocket 操作判定登录态。未认证时后端返回 error 帧，ws.call 会立即 reject。
+  try {
+    const cfg = await ws.call('config.get');
+    status.authenticated = true;
+    status.has_providers = (cfg.providers || []).length > 0;
+    status.active_model = cfg.ai && cfg.ai.active_model || '';
+  } catch (e) {
+    // 未认证或连接尚未就绪：显示登录卡片
   }
 
   if (status.authenticated && (!status.has_providers || !status.active_model)) {
@@ -55,7 +45,7 @@ document.getElementById('loginBtn').onclick = async function () {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || '登录失败');
-    document.cookie = 'agents_token=' + data.token + '; path=/; max-age=' + (7 * 24 * 3600);
+    // 会话 cookie 由 /api/auth/login 以 HttpOnly 设置，前端不再写入同名 cookie
     location.reload();
   } catch (err) {
     toast(err.message, 'err');
