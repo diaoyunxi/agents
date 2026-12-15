@@ -63,7 +63,29 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_results": 8,
         "timeout": 20,
     },
-    "ui": {"theme": "dark"},
+    "compression": {
+        # 纯代码上下文压缩：达到估算长度/占比时丢已消费 tool result、去重、剥固定模板
+        "enabled": True,
+        "context_window": 128000,  # 设定的上下文长度（估算 token）
+        "trigger_ratio": 0.8,      # 占 context_window 的比例阈值
+        "trigger_chars": 0,        # 绝对字符阈值；0=只用占比
+        "keep_recent_tool_rounds": 2,
+        "max_output_chars": 2000,
+        "dedupe": True,
+        "min_gain_ratio": 0.05,
+    },
+    "worker": {
+        "idle_ttl": 600,          # 空闲多少秒后回收子进程（下条消息再拉起）
+        "max_restarts": 5,        # 连续崩溃重拉上限，超过则停止自动重拉
+        "restart_backoff": 1.0,   # 崩溃重拉指数退避基数（秒）：1/2/4/8/16...
+        "restart_cap": 60.0,      # 单次退避上限（秒）
+    },
+    "ui": {
+        "theme": "dark",
+        # embedded=内置轻量 WebView 窗口；system=显式回退系统浏览器；none=不弹窗
+        "browser": "embedded",
+        "window": {"width": 1280, "height": 820, "title": "Agents"},
+    },
 }
 
 _lock = threading.RLock()
