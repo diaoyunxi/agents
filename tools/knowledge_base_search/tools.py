@@ -44,10 +44,9 @@ def _tokens(s: str) -> list[str]:
     return [t.lower() for t in _TOKEN.findall(s or "")]
 
 
-def run(action: str, query: str = "", title: str = "", content: str = "",
-        tags: str = "", id: str = "", limit: int = 10) -> dict:
+def _run_impl(conn, action: str, query: str = "", title: str = "", content: str = "",
+              tags: str = "", id: str = "", limit: int = 10) -> dict:
     act = (action or "").strip().lower()
-    path, conn = _db()
     limit = max(1, min(int(limit or 10), 100))
 
     if act == "add":
@@ -99,8 +98,18 @@ def run(action: str, query: str = "", title: str = "", content: str = "",
                 lines.append(f"   {c[:200]}")
         return {"output": "\n".join(lines)}
 
-    conn.close()
     return {"ok": False, "output": f"未知 action: {action}（可选 add/search/list/delete）"}
+
+
+def run(action: str, query: str = "", title: str = "", content: str = "",
+        tags: str = "", id: str = "", limit: int = 10) -> dict:
+    """打开连接并把请求交给实现，保证任何返回路径都会关闭连接。"""
+
+    _path, conn = _db()
+    try:
+        return _run_impl(conn, action, query, title, content, tags, id, limit)
+    finally:
+        conn.close()
 
 
 __all__ = ["run", "NAME", "DESCRIPTION", "PARAMETERS"]

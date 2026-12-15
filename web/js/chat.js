@@ -118,8 +118,11 @@ document.getElementById('reloadModels').onclick = async function () {
 };
 
 document.getElementById('logout').onclick = async function () {
+  // 会话 cookie 是 HttpOnly，只能由服务端删除；前端删不掉
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  } catch (e) { /* 忽略 */ }
   try { await ws.call('auth.logout'); } catch (e) { /* 忽略 */ }
-  document.cookie = 'agents_token=; Max-Age=0; path=/';
   location.href = '/';
 };
 
