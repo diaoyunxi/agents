@@ -82,9 +82,11 @@ def run(only: list[str] | None = None, dry_run: bool = False, timeout: int = 600
     result = pip_tool["run"](packages=missing_pkgs, timeout=timeout)
     extra = ""
     if result.get("ok"):
-        # 刷新缓存并统计恢复情况
+        # 刷新缓存并重建工具注册表，否则 is_tool_enabled() 仍读到旧的
+        # capability_ok，恢复统计恒为空、门控工具也不会真正启用。
         import capabilities
         capabilities.refresh()
+        tl.refresh()
         recovered = []
         for name, _ in affected:
             if tl.get_tool(name) and tl.is_tool_enabled(name):
