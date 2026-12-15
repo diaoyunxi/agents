@@ -101,8 +101,9 @@ def run(packages: list[str], constraints_file: str = "", upgrade: bool = False, 
             pass
         try:
             import tools.loader as _loader
-            if hasattr(_loader, "discover"):
-                _loader.discover()
+            # discover() 只返回一份新注册表，不会写回 _REGISTRY；
+            # 必须 refresh() 才能让 is_tool_enabled() 重新读取 capability_ok。
+            _loader.refresh()
         except Exception:  # noqa: BLE001
             pass
         result["output"] += "\n\n✓ 已刷新能力缓存并重新加载工具，被门控停用的工具应已自动恢复。"
