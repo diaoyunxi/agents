@@ -13,10 +13,20 @@ import secrets
 import shutil
 import threading
 import time
+import base64
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Iterator
+
+try:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives import padding as _hazmat_padding
+except ImportError:  # cryptography 未安装时退回简单加密（仍有盐值与随机 IV）
+    PBKDF2HMAC = None
+    _hazmat_padding = None
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -34,6 +44,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "password": "",  # 首次启动时自动生成随机密码，不再硬编码默认凭据
         "setup_done": False,
     },
+    "sudo": {"enabled": False, "key": "", "iv": "", "ciphertext": ""},
     "ai": {
         "active_provider_id": "",
         "active_model": "",
@@ -319,6 +330,67 @@ def start_watcher(interval: float = 2.0) -> threading.Thread:
     return thread
 
 
+def _fallback_xor(key: bytes, iv: bytes, plaintext: bytes) -> bytes:
+    """cryptography 不可用时的简单可逆加密（仅依赖 Python 标准库）。"""
+    if not key or not iv:
+        raise ValueError("key/iv 不能为空")
+    out = bytearray(len(plaintext))
+    for i, byte in enumerate(plaintext):
+        out[i] = byte ^ key[i % len(key)] ^ iv[i % len(iv)]
+    return bytes(out)
+
+
+def encrypt_sudo_password(password: str) -> dict[str, str]:
+    """加密 sudo 密码并返回可存入 config.json 的 base64 字段。
+
+    使用随机 key/iv，优先 AES-CBC + PBKDF2；cryptography 未安装时退回 XOR，
+    保证服务在最小依赖下也能保存/校验 sudo 密码。
+    """
+    if not password:
+        raise ValueError("sudo 密码不能为空")
+    key = secrets.token_bytes(32)
+    iv = secrets.token_bytes(16)
+    if PBKDF2HMAC is not None and _hazmat_padding is not None:
+        kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=iv, iterations=200_000)
+        aes_key = kdf.derive(password.encode("utf-8"))
+        padder = _hazmat_padding.PKCS7(128).padder()
+        padded = padder.update(password.encode("utf-8")) + padder.finalize()
+        cipher = Cipher(algorithms.AES(aes_key), modes.CBC(iv))
+        encryptor = cipher.encryptor()
+        ciphertext = encryptor.update(padded) + encryptor.finalize()
+    else:
+        ciphertext = _fallback_xor(key, iv, password.encode("utf-8"))
+    return {
+        "key": base64.b64encode(key).decode("ascii"),
+        "iv": base64.b64encode(iv).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+    }
+
+
+def verify_sudo_password(password: str, sudo_cfg: dict[str, Any] | None) -> bool:
+    """校验密码是否匹配 config 中保存的 sudo 加密块。"""
+    if not password or not sudo_cfg or not sudo_cfg.get("ciphertext"):
+        return False
+    try:
+        key = base64.b64decode(str(sudo_cfg.get("key") or ""))
+        iv = base64.b64decode(str(sudo_cfg.get("iv") or ""))
+        ciphertext = base64.b64decode(str(sudo_cfg.get("ciphertext") or ""))
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        if PBKDF2HMAC is not None and _hazmat_padding is not None:
+            kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=iv, iterations=200_000)
+            aes_key = kdf.derive(password.encode("utf-8"))
+            cipher = Cipher(algorithms.AES(aes_key), modes.CBC(iv))
+            decryptor = cipher.decryptor()
+            padded = decryptor.update(ciphertext) + decryptor.finalize()
+            unpadder = _hazmat_padding.PKCS7(128).unpadder()
+            return unpadder.update(padded) + unpadder.finalize() == password.encode("utf-8")
+        return _fallback_xor(key, iv, ciphertext) == password.encode("utf-8")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def public_config(include_secrets: bool = False) -> dict[str, Any]:
     """给前端使用的配置视图，可选择隐藏 api_key。"""
 
@@ -336,5 +408,11 @@ def public_config(include_secrets: bool = False) -> dict[str, Any]:
     if ws.get("api_key"):
         ws["api_key"] = ""
         ws["has_api_key"] = True
-    config["auth"].pop("password", None)
+    auth = config.setdefault("auth", {})
+    auth.pop("password", None)
+    auth["has_password"] = bool(load().get("auth", {}).get("password"))
+    sudo = config.setdefault("sudo", {})
+    sudo["has_password"] = bool(sudo.get("ciphertext"))
+    for key in ("key", "iv", "ciphertext"):
+        sudo.pop(key, None)
     return config

@@ -37,6 +37,8 @@ function paintAll() {
   paintMcp();
   paintCustomPrompts();
   paintParams();
+  paintCompression();
+  paintSudo();
   paintSys();
 }
 
@@ -364,6 +366,37 @@ document.getElementById('saveParams').onclick = async function () {
     await reload();
     markSaved('生成参数已保存');
     toast('已保存', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+};
+
+/* ---------- 上下文压缩 ---------- */
+function paintCompression() {
+  const c = cfg.compression || {};
+  document.getElementById('cEnabled').value = c.enabled === false ? '0' : '1';
+  document.getElementById('cWindow').value = c.context_window ?? 128000;
+  document.getElementById('cRatio').value = c.trigger_ratio ?? 0.8;
+  document.getElementById('cChars').value = c.trigger_chars ?? 0;
+  document.getElementById('cKeepRounds').value = c.keep_recent_tool_rounds ?? 2;
+  document.getElementById('cMaxOut').value = c.max_output_chars ?? 2000;
+  document.getElementById('cDedupe').value = c.dedupe === false ? '0' : '1';
+  document.getElementById('cMinGain').value = c.min_gain_ratio ?? 0.05;
+}
+
+document.getElementById('saveCompression').onclick = async function () {
+  try {
+    await ws.call('config.put', { compression: {
+      enabled: document.getElementById('cEnabled').value === '1',
+      context_window: Number(document.getElementById('cWindow').value) || 128000,
+      trigger_ratio: Math.max(0, Math.min(1, Number(document.getElementById('cRatio').value) || 0.8)),
+      trigger_chars: Number(document.getElementById('cChars').value) || 0,
+      keep_recent_tool_rounds: Number(document.getElementById('cKeepRounds').value) || 2,
+      max_output_chars: Number(document.getElementById('cMaxOut').value) || 2000,
+      dedupe: document.getElementById('cDedupe').value === '1',
+      min_gain_ratio: Math.max(0, Math.min(1, Number(document.getElementById('cMinGain').value) || 0.05))
+    } });
+    await reload();
+    markSaved('上下文压缩设置已保存（后端已热加载）');
+    toast('已保存并立即生效', 'ok');
   } catch (err) { toast(err.message, 'err'); }
 };
 
@@ -757,6 +790,42 @@ document.getElementById('savePass').onclick = async function () {
     toast('密码已更新', 'ok');
   } catch (err) { toast(err.message, 'err'); }
 };
+
+function paintSudo() {
+  const sudo = cfg.sudo || {};
+  const has = Boolean(sudo.has_password);
+  document.getElementById('sudoEnabled').value = sudo.enabled === false ? '0' : '1';
+  document.getElementById('sudoStatus').textContent = has
+    ? (sudo.enabled === false ? '已设置（已关闭）' : '已设置')
+    : '尚未设置';
+}
+
+document.getElementById('saveSudoPass').onclick = async function () {
+  const password = document.getElementById('sudoPass').value;
+  const confirmPass = document.getElementById('sudoPass2').value;
+  const enabled = document.getElementById('sudoEnabled').value === '1';
+  if (enabled && (!password || password.length < 4)) {
+    toast('启用 sudo 密码至少 4 位', 'err');
+    return;
+  }
+  if (password && password !== confirmPass) {
+    toast('两次输入的 sudo 密码不一致', 'err');
+    return;
+  }
+  this.disabled = true;
+  try {
+    await ws.call('auth.sudo', { password: password, enabled: enabled });
+    document.getElementById('sudoPass').value = '';
+    document.getElementById('sudoPass2').value = '';
+    await reload();
+    toast('sudo 密码已保存并立即生效', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+  finally { this.disabled = false; }
+};
+
+document.getElementById('sudoPass').addEventListener('input', function () {
+  document.getElementById('sudoPass2').value = '';
+});
 
 async function paintSys() {
   try {

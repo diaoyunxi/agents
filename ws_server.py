@@ -464,11 +464,40 @@ class OperationDispatcher:
         config.update(_mutate)
         return {}
 
+    def _auth_sudo(self, conn: "Connection", data: dict) -> dict:
+        password = str(data.get("password", ""))
+        current = config.get("sudo", {}) or {}
+        if password:
+            if not current.get("enabled") and not current.get("ciphertext"):
+                raise ValueError("sudo 密码尚未启用，请先在设置中启用并填写初始密码")
+            encoded = config.encrypt_sudo_password(password)
+
+            def _mutate(cfg):
+                cfg.setdefault("sudo", {}).update(encoded)
+                cfg["sudo"]["enabled"] = bool(data.get("enabled", True))
+
+            config.update(_mutate)
+        else:
+            enabled = bool(data.get("enabled", False))
+            if enabled and not current.get("ciphertext"):
+                raise ValueError("sudo 密码尚未设置，无法启用")
+
+            def _mutate(cfg):
+                cfg.setdefault("sudo", {})["enabled"] = enabled
+
+            config.update(_mutate)
+        return {"sudo": config.public_config()["sudo"]}
+
+    def _sudo_verify(self, conn: "Connection", data: dict) -> dict:
+        password = str(data.get("password", ""))
+        ok = config.verify_sudo_password(password, config.get("sudo", {}) or {})
+        return {"ok": ok}
+
     def _config_get(self, conn: "Connection", data: dict) -> dict:
         return config.public_config()
 
     def _config_put(self, conn: "Connection", data: dict) -> dict:
-        allowed_top = {"auth", "ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom"}
+        allowed_top = {"ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression"}
         payload = data or {}
 
         server_patch = payload.get("server")
@@ -1112,6 +1141,8 @@ class OperationDispatcher:
         "auth": None,  # 特殊处理
         "auth.logout": None,
         "auth.password": None,
+        "auth.sudo": None,
+        "sudo.verify": None,
         "config.get": None,
         "config.put": None,
         "config.reload": None,
@@ -1164,6 +1195,8 @@ class OperationDispatcher:
             "auth": self._auth,
             "auth.logout": self._auth_logout,
             "auth.password": self._auth_password,
+            "auth.sudo": self._auth_sudo,
+            "sudo.verify": self._sudo_verify,
             "config.get": self._config_get,
             "config.put": self._config_put,
             "config.reload": self._config_reload,

@@ -14,9 +14,30 @@ import secrets
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 CHAT_DIR = Path(__file__).resolve().parent / "chat"
+
+# 对话模式（写入对话文件）：
+#   simple 极简模式（提示词≤15字，仅终端工具+stop）
+#   main   一般主对话（默认）
+#   sub    subagent 对话（由 task 工具创建，禁用 task 工具）
+#   lead   统一调度模式（只暴露 task 工具，负责派发子任务）
+CONVERSATION_MODES = ("simple", "main", "sub", "lead")
+
+
+def normalize_mode(value: Any, default: str = "main") -> str:
+    """把任意输入规范化为合法模式；非法/空值回落到 default。"""
+
+    mode = str(value or "").strip().lower()
+    if mode in CONVERSATION_MODES:
+        return mode
+    # 兼容旧值：minimal 等价 simple；normal/标准 等价 main
+    if mode in ("minimal", "极简"):
+        return "simple"
+    if mode in ("normal", "标准"):
+        return "main"
+    return default
 
 
 def _chat_dir() -> Path:
@@ -91,6 +112,7 @@ def _normalize(conv: dict) -> dict:
 
     cid = str(conv.get("id", ""))
     _conv_path(cid)  # 校验 ID 合法性
+    conv["mode"] = normalize_mode(conv.get("mode"), "main")
     if "title" in conv:
         conv["title"] = str(conv["title"]).strip() or conv.get("title", "新对话")
     if "workspace" in conv:
@@ -123,14 +145,19 @@ def _normalize(conv: dict) -> dict:
     return conv
 
 
-def create(cid: str = "", title: str = "新对话", workspace: str = "") -> dict:
-    """新建对话并落盘，返回对话字典。workspace 非空时校验目录存在。"""
+def create(cid: str = "", title: str = "新对话", workspace: str = "",
+           mode: str = "main") -> dict:
+    """新建对话并落盘，返回对话字典。workspace 非空时校验目录存在。
+
+    `mode` 写入对话文件：simple 极简 / main 一般主对话（默认）/ sub subagent / lead 统一调度。
+    """
     cid = str(cid or secrets.token_hex(8))
     with _locked(cid) as path:
         conv = {
             "id": cid,
             "title": str(title).strip() or "新对话",
             "workspace": str(workspace or "").strip(),
+            "mode": normalize_mode(mode, "main"),
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "messages": [],
@@ -199,6 +226,7 @@ def list_conversations() -> list[dict]:
             "id": data.get("id", p.stem),
             "title": data.get("title", "未命名对话"),
             "workspace": data.get("workspace", ""),
+            "mode": normalize_mode(data.get("mode"), "main"),
             "created_at": data.get("created_at", ""),
             "updated_at": data.get("updated_at", ""),
             "message_count": len(data.get("messages", [])),

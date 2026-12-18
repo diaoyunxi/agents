@@ -97,6 +97,23 @@
       </div>
       <button class="primary" id="saveParams">保存参数</button>
     </div>
+    <div class="card">
+      <h3>上下文压缩 <span class="hint" style="font-weight:normal">（纯代码裁剪，不额外调用模型）</span></h3>
+      <div class="hint">达到设定长度或占比时，丢弃已消费 tool result、折叠重复输出、剥离固定模板；阈值与保留轮数见文档 05。</div>
+      <div class="row">
+        <label><span class="label">启用压缩</span><select id="cEnabled"><option value="1">启用</option><option value="0">关闭</option></select></label>
+        <label><span class="label">context_window（估算 token）</span><input id="cWindow" type="number" min="0"></label>
+        <label><span class="label">trigger_ratio（0~1）</span><input id="cRatio" type="number" step="0.01" min="0" max="1"></label>
+        <label><span class="label">trigger_chars（绝对字符，0=关闭）</span><input id="cChars" type="number" min="0"></label>
+      </div>
+      <div class="row">
+        <label><span class="label">保留最近几轮工具结果</span><input id="cKeepRounds" type="number" min="0"></label>
+        <label><span class="label">单条工具输出保留上限</span><input id="cMaxOut" type="number" min="0"></label>
+        <label><span class="label">去重折叠</span><select id="cDedupe"><option value="1">启用</option><option value="0">关闭</option></select></label>
+        <label><span class="label">最小收益比（0~1）</span><input id="cMinGain" type="number" step="0.01" min="0" max="1"></label>
+      </div>
+      <button class="primary" id="saveCompression">保存压缩设置</button>
+    </div>
   </div>
 
   <div id="panel-tools" style="display:none">
@@ -209,6 +226,19 @@
       </div>
       <button class="primary" id="savePass">保存</button>
       <div class="hint">用户名默认 root，可在 config.json 的 auth 段修改。</div>
+    </div>
+    <div class="card">
+      <h3>sudo 密码</h3>
+      <div class="hint">用于工具执行系统命令、文件写入等需要提权操作；保存后会加密写入 config.json，前端只保留“是否已设置”状态。</div>
+      <div class="row">
+        <label><span class="label">启用 sudo 密码</span><select id="sudoEnabled"><option value="1">启用</option><option value="0">关闭</option></select></label>
+        <label><span class="label">sudo 密码</span><input id="sudoPass" type="password" placeholder="至少 4 位，留空表示不修改"></label>
+      </div>
+      <div class="row">
+        <label><span class="label">确认 sudo 密码</span><input id="sudoPass2" type="password" placeholder="再次输入"></label>
+        <span class="hint" id="sudoStatus">尚未设置</span>
+      </div>
+      <button class="primary" id="saveSudoPass">保存 sudo 密码</button>
     </div>
     <div class="card">
       <h3>服务信息</h3>

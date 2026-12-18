@@ -22,6 +22,7 @@ import ai_client
 import config
 import conversation_store
 import daemon
+import interaction
 import mcp_manager
 import prompt_builder
 import skill_loader
@@ -85,6 +86,20 @@ def _valid_session(token: str) -> bool:
 def _logout_current(token: str) -> None:
     _sessions.pop(token, None)
     _save_sessions()
+
+
+def _auth_ok(request: Request) -> bool:
+    """判断当前请求是否已持有有效登录会话。"""
+    if not config.get("auth.enabled", True):
+        return True
+    token = request.cookies.get("agents_token", "")
+    return _valid_session(token)
+
+
+def require_auth(request: Request) -> None:
+    """受保护端点入口：未登录时直接抛出 401。"""
+    if not _auth_ok(request):
+        raise HTTPException(status_code=401, detail="未登录或会话已过期")
 
 
 # --------------------------------------------------------------------------- #
@@ -158,6 +173,40 @@ async def api_change_password(request: Request, payload: Annotated[dict, Body()]
 
     config.update(_mutate)
     return {"ok": True}
+
+
+@app.post("/api/auth/sudo")
+async def api_set_sudo_password(request: Request, payload: Annotated[dict, Body()]):
+    require_auth(request)
+    password = str(payload.get("password", ""))
+    current = config.get("sudo", {}) or {}
+    if password:
+        if not current.get("enabled") and not current.get("ciphertext"):
+            raise HTTPException(status_code=400, detail="sudo 密码尚未启用，请先在设置中启用并填写初始密码")
+        encoded = config.encrypt_sudo_password(password)
+
+        def _mutate(cfg):
+            cfg.setdefault("sudo", {}).update(encoded)
+            cfg["sudo"]["enabled"] = bool(payload.get("enabled", True))
+
+        config.update(_mutate)
+    else:
+        enabled = bool(payload.get("enabled", False))
+        if enabled and not current.get("ciphertext"):
+            raise HTTPException(status_code=400, detail="sudo 密码尚未设置，无法启用")
+
+        def _mutate(cfg):
+            cfg.setdefault("sudo", {})["enabled"] = enabled
+
+        config.update(_mutate)
+    return {"ok": True, "sudo": config.public_config()["sudo"]}
+
+
+@app.post("/api/sudo/verify")
+async def api_verify_sudo_password(request: Request, payload: Annotated[dict, Body()]):
+    require_auth(request)
+    ok = config.verify_sudo_password(str(payload.get("password", "")), config.get("sudo", {}) or {})
+    return {"ok": ok}
 
 
 # --------------------------------------------------------------------------- #
@@ -825,22 +874,41 @@ async def api_answer_question(qid: str, request: Request, payload: dict = Body(.
 
     require_auth(request)
     sup = ws_server.get_supervisor()
-    pending = await sup.pending_questions() if sup is not None else []
+    # 挂起问题由各 worker 上报；主进程在测试/无子进程场景下仍可直接解析
+    # 本地 interaction._PENDING，避免 REST 端点在 supervisor 未初始化时 404。
+    pending: list[dict] = []
+    if sup is not None:
+        pending.extend(await sup.pending_questions())
+    pending.extend(interaction.pending_questions())
     item = next((q for q in pending if str(q.get("id") or "") == qid), None)
+    if item is None:
+        local = interaction.get(qid)
+        if local is not None:
+            item = local
     if item is None:
         raise HTTPException(status_code=404, detail="问题不存在或已过期")
     if item.get("answered"):
         raise HTTPException(status_code=409, detail="该问题已回答")
     answer = payload.get("answer")
     if item.get("multi_select"):
+        if isinstance(answer, str):
+            answer = [answer] if answer.strip() else []
         if not isinstance(answer, list) or not answer:
             raise HTTPException(status_code=400, detail="该问题为多选，answer 需为非空数组")
         answer = [str(a) for a in answer]
     else:
+        if isinstance(answer, list):
+            answer = answer[0] if len(answer) == 1 else None
         answer = str(answer or "").strip()
         if not answer:
             raise HTTPException(status_code=400, detail="answer 不能为空")
-    if sup is None or not await sup.answer(qid, answer):
+    answered = False
+    if sup is not None:
+        answered = await sup.answer(qid, answer)
+    if not answered:
+        # 主进程内没有 worker（或 worker 已释放）时直接落本地 interaction
+        answered = interaction.resolve(qid, answer)
+    if not answered:
         raise HTTPException(status_code=409, detail="该问题已回答或已关闭")
     return {"ok": True, "answer": answer}
 

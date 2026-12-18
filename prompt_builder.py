@@ -33,6 +33,21 @@ CORE_RULES = """你是一个运行在本地工作区里的智能体 Agent，可�
 # 极简模式的全部系统提示词（15 字以内）：只保留身份与工作目标，协议由 tools 字段承载
 MINIMAL_SYSTEM_PROMPT = "本地智能体，用工具完成任务。"
 
+# 统一调度模式（lead）的全部系统提示词：只负责派发子任务，不直接干活
+LEAD_SYSTEM_PROMPT = (
+    "你是统一调度者（lead）：不直接执行任务，只通过 `task` 工具把子任务派发给子代理。\n"
+    "收到请求后：拆解目标 → 用 task 派发（可指定模型、可选择等待完成或并行运行）→ 汇总结果。\n"
+    "所有可用工具只有 `task`（以及结束信号 `stop`），其它工作一律交给子代理。"
+)
+
+# subagent 对话（sub）：在完整提示词基础上追加的约束说明
+SUBAGENT_NOTE = (
+    "# 子代理（subagent）运行约束\n"
+    "- 本次对话是由主对话通过 `task` 工具创建的子代理，只承担被派发的子任务。\n"
+    "- `task` 工具在本对话中已被禁用：不要再试图创建更下层的子代理。\n"
+    "- 完成后直接给出结论（结论会被回传给主对话），并调用 `stop` 结束。"
+)
+
 def _limits_section() -> str:
     limits = config.get("tool_limits", {}) or {}
     lines = ["# 工具调用限制"]
@@ -83,19 +98,32 @@ def build_custom_prompt_section() -> str:
     return "# 用户自定义 Prompt\n\n" + "\n\n".join(sections)
 
 
-def build_system_prompt(extra: str = "", skill_names=None, minimal: bool = False) -> str:
+def build_system_prompt(extra: str = "", skill_names=None, minimal: bool = False,
+                        mode: str = "") -> str:
     """组装完整 system 提示词。`skill_names` 为 None 时加载全部技能；为列表时只加载列出的技能。
 
-    `minimal=True` 为极简模式：只返回 15 字以内的 MINIMAL_SYSTEM_PROMPT，
-    不注入工作区信息、工具文档、MCP、技能、调用限制、输出风格与自定义 Prompt。
+    `mode` 为对话模式（与 chat/ 对话文件里的 mode 字段一致）：
+      - `simple` 极简模式：只返回 15 字以内的 MINIMAL_SYSTEM_PROMPT，
+        不注入工作区信息、工具文档、MCP、技能、调用限制、输出风格与自定义 Prompt。
+      - `lead` 统一调度模式：只给调度规则（工具侧只暴露 task）。
+      - `sub` subagent 对话：完整提示词 + 子代理运行约束（禁用 task）。
+      - `main` 一般主对话（默认）：完整提示词。
+    `minimal=True` 等价于 `mode="simple"`（向后兼容旧调用）。
     """
 
-    if minimal:
+    mode = str(mode or "").strip().lower()
+    if minimal and not mode:
+        mode = "simple"
+    if mode == "simple":
         return MINIMAL_SYSTEM_PROMPT
+    if mode == "lead":
+        return LEAD_SYSTEM_PROMPT
 
     from common import workspace_dir
 
     parts = [CORE_RULES]
+    if mode == "sub":
+        parts.append(SUBAGENT_NOTE)
     parts.append("# 工作区信息\n- 根目录：{0}\n- 当前时间：{1}".format(
         workspace_dir(), __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
 
