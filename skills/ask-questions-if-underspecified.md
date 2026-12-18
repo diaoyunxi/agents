@@ -15,11 +15,11 @@ Do not code on assumptions when the request is underspecified. Surface the gaps 
 
 ## Steps
 1. **Restate the intent in 1-2 sentences** to confirm shared understanding.
-2. **List unknowns** that block a confident design: scope, inputs/outputs, edge cases, non-functional requirements (perf, security, i18n), and constraints.
-3. **Ask 3-5 sharp questions** in one batch. Each question should be answerable with a short concrete reply. Prefer multiple-choice where it helps.
-4. **Record the answers** verbatim, then state the plan in 3-5 bullets before coding.
-5. **Stop** and wait for confirmation if the answers change the plan materially.
+2. **Check for an explicit "decide for me" instruction** — if the user already told you to decide, state the assumption explicitly in one line, keep it easy to reverse, and skip to step 5.
+3. **List unknowns** that block a confident design: scope, inputs/outputs, edge cases, non-functional requirements (perf, security, i18n), and constraints.
+4. **Ask 3-5 sharp questions** in one batch. Each question should be answerable with a short concrete reply. Prefer multiple-choice where it helps.
+5. **Record the answers** verbatim (or the one-line assumption from step 2). If they change the plan materially and the user did not delegate the decision, present the revised plan and wait for confirmation; otherwise state the plan in 3-5 bullets before coding.
 
 ## Failure handling
-- If the user says "just decide", state the assumption explicitly in one line before proceeding, and keep it easy to reverse.
+- If the user says "just decide", follow step 2 instead of asking the questions in step 4; never silently proceed without the one-line assumption.
 - Never invent constraints the user did not state.
