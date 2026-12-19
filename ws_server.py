@@ -63,13 +63,20 @@ class ConnectionRegistry:
     def count(self) -> int:
         return len(self._conns)
 
+    @staticmethod
+    def _visible(conn: "Connection", conversation_id: str) -> bool:
+        """会话事件只发给订阅了该会话的连接；全局事件（conversation_id 为空）发给所有连接。"""
+        if not conn.authenticated:
+            return False
+        return not conversation_id or conversation_id in getattr(conn, "subscriptions", ())
+
     async def broadcast(self, event: dict, conversation_id: str = "") -> None:
-        """广播事件给所有已认证连接。"""
+        """广播事件；带会话标识的事件只发给订阅该会话的已认证连接。"""
         frame = json.dumps(event, ensure_ascii=False)
         async with self._lock:
             conns = list(self._conns.values())
         for conn in conns:
-            if not conn.authenticated:
+            if not self._visible(conn, conversation_id):
                 continue
             try:
                 await conn.send_raw(frame)
@@ -77,11 +84,11 @@ class ConnectionRegistry:
                 pass
 
     async def _send_to_conversation(self, conversation_id: str, frame: str) -> None:
-        """向所有连接发送会话相关事件（广播）。"""
+        """向订阅该会话的已认证连接发送会话相关事件。"""
         async with self._lock:
             conns = list(self._conns.values())
         for conn in conns:
-            if not conn.authenticated:
+            if not self._visible(conn, conversation_id):
                 continue
             try:
                 await conn.send_raw(frame)
@@ -413,6 +420,12 @@ class OperationDispatcher:
         if handler is None:
             await self._reply(conn, msg_id, "error", detail=f"未知操作: {op}")
             return
+        # chat.send / chat.attach 表明该连接正在查看或发起某个会话，
+        # 之后带 conversation_id 的事件只投递给这些订阅者。
+        if op in ("chat.send", "chat.attach"):
+            cid = str((data or {}).get("conversation_id") or "").strip()
+            if cid and hasattr(conn, "subscriptions"):
+                conn.subscriptions.add(cid)
         try:
             result = handler(conn, data)
             # 兼容同步与异步 handler
@@ -991,6 +1004,9 @@ class OperationDispatcher:
         if not conversation_id:
             conversation_id = conversation_store.create(
                 title=message[:24] or "新对话", workspace=workspace)["id"]
+        # 订阅必须早于 tm.start()：start 会立即广播 chat.start 事件
+        if hasattr(conn, "subscriptions"):
+            conn.subscriptions.add(conversation_id)
 
         # 历史消息由后端提供（从 conversation 加载），不再依赖前端传入
         conv = conversation_store.get(conversation_id)
@@ -1254,6 +1270,8 @@ class Connection:
     websocket: WebSocket
     conn_id: str = field(default_factory=lambda: "c_" + secrets.token_hex(6))
     authenticated: bool = False
+    # 该连接当前查看/发起的会话；带 conversation_id 的事件只发给这里的订阅者
+    subscriptions: set[str] = field(default_factory=set)
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _auth_checker: Callable[[str], bool] | None = None
     _logout_handler: Callable[[], None] | None = None
@@ -1332,6 +1350,8 @@ async def handle_connection(websocket: WebSocket,
                 # 重连回放：发送缓冲事件 + 挂起问题 + 运行中任务状态
                 replay: dict = {}
                 conv_id = str(frame.get("conversation_id") or frame.get("last_event_id") or "")
+                if conv_id and hasattr(conn, "subscriptions"):
+                    conn.subscriptions.add(conv_id)
                 if task_manager:
                     events = []
                     if conv_id:
