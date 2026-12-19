@@ -7,7 +7,7 @@
   "auth": {
     "enabled": true,
     "username": "root",
-    "password": "<首次启动后请在设置页修改>",
+    "password": "",
     "setup_done": false
   },
   "ai": {
