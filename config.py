@@ -34,7 +34,11 @@ BACKUP_DIR = BASE_DIR / ".config_backups"
 
 # 历史上被当作默认口令使用的弱值；检测到这些值时强制轮换，
 # 避免「只判空」漏掉存量部署里残留的 root/root。
-_KNOWN_WEAK_PASSWORDS = {"root", "admin", "password", "passw0rd", "123456", "changeme", "12345678"}
+_KNOWN_WEAK_PASSWORDS = {
+    "root", "admin", "password", "passw0rd", "123456", "changeme", "12345678",
+    # config.json.example 早期版本留下的固定占位口令，保留它等于没有随机密码
+    "<首次启动后请在设置页修改>",
+}
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "server": {"host": "127.0.0.1", "port": 6573, "workspace": "."},

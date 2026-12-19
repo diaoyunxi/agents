@@ -156,8 +156,17 @@ def main() -> None:
             config.ensure_credentials()
             _check_workspace(config.load())
             raise SystemExit(daemon.run_foreground())
-        config.ensure_credentials()
+        cfg = config.ensure_credentials()
         _check_workspace(config.load())
+        # daemon.start() 把子进程输出重定向到日志文件；首次生成的凭据必须在
+        # 管理命令的终端里显示，否则用户无法按文档登录。
+        if action in ("start", "restart"):
+            auth = cfg.get("auth", {}) or {}
+            if not auth.get("setup_done"):
+                print("=" * 62)
+                print(" 初始账号: " + str(auth.get("username", "admin")) + " / " + str(auth.get("password", "(已自动生成)")))
+                print(" 请尽快在设置页修改初始密码！")
+                print("=" * 62)
         if action == "start":
             daemon.start()
         elif action == "stop":
@@ -193,7 +202,7 @@ def main() -> None:
     print(" Agents 已启动: " + url)
     if not auth.get("setup_done"):
         print(" 初始账号: " + str(auth.get("username", "admin")) + " / " + str(auth.get("password", "(已自动生成)")))
-        print(" 请尽快在设置页面中修改默认密码！")
+        print(" 请尽快在设置页修改初始密码！")
     print("=" * 62)
     _serve(host, port, url)
 
