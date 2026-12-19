@@ -13,9 +13,11 @@ class ClassificationInferenceTest(unittest.TestCase):
     def test_prompt_keeps_json_example_and_text(self) -> None:
         captured = {}
 
+        # 用一个非常规分类值做响应：若解析被换成常量 fallback，断言会失败
+        expected = {"label": "ham", "confidence": 0.42}
         async def fake_chat(provider, model, messages, tools=None):
             captured["messages"] = messages
-            return '{"label": "spam", "confidence": 0.9}', "", None
+            return '{"label": "ham", "confidence": 0.42}', "", None
 
         import asyncio
         with patch.object(ai_client, "chat", fake_chat):
@@ -23,7 +25,7 @@ class ClassificationInferenceTest(unittest.TestCase):
                 {"id": "p", "base_url": "http://127.0.0.1:9/v1"}, "m1",
                 "text_classification", {"text": "hello world"}))
         self.assertEqual(result["type"], "text_classification")
-        self.assertEqual(result["result"]["classification"], {"label": "spam", "confidence": 0.9})
+        self.assertEqual(result["result"]["classification"], expected)
         prompt = captured["messages"][0]["content"]
         self.assertIn('"label": ...', prompt)
         self.assertIn('"confidence": 0-1', prompt)
