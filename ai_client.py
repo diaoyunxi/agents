@@ -915,8 +915,9 @@ async def model_inference(provider: dict, model: str, model_type: str, payload: 
                     " from {0} to {1}".format(src, tgt) if src or tgt else "")
                 messages = [{"role": "system", "content": sys}, {"role": "user", "content": text}]
             elif ptype == "text_classification":
+                # JSON 示例里的花括号必须转义，否则 str.format 会把 "label" 当成字段名
                 msgs = [{"role": "user", "content": "Classify the following text. "
-                         "Return JSON {\"label\": ..., \"confidence\": 0-1}:\n{0}".format(text)}]
+                         "Return JSON {{\"label\": ..., \"confidence\": 0-1}}:\n{0}".format(text)}]
                 messages = msgs
             else:
                 messages = [{"role": "user", "content": text}]
