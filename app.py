@@ -149,7 +149,7 @@ async def api_auth_status(request: Request):
     return {
         "enabled": auth.get("enabled", True),
         "setup_done": bool(auth.get("setup_done")),
-        "username": auth.get("username", "root"),
+        "username": auth.get("username", "admin"),
         "authenticated": _auth_ok(request),
         "has_providers": bool(config.get("providers", [])),
         "active_model": config.get("ai.active_model", ""),
