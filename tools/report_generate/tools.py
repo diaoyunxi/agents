@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 from pathlib import Path
 
-from common import record_change, relative, workspace_dir
+from common import SandboxError, record_change, relative, resolve_path
 
 NAME = "report_generate"
 DESCRIPTION = "把已收集到的信息组织成结构化 Markdown 报告并保存到工作区（可含标题/要点/表格/结论）"
@@ -40,8 +40,12 @@ def run(title: str, sections: list, conclusion: str = "", outputPath: str = "") 
         return {"ok": False, "output": "sections 不能为空（至少 1 个章节）"}
 
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    out_rel = outputPath or f"report_{stamp}.md"
-    target: Path = workspace_dir().resolve() / out_rel
+    out_rel = (outputPath or "").strip() or f"report_{stamp}.md"
+    # 与其它文件工具一致：路径必须解析到工作区内，绝对路径 / .. 越界一律拒绝
+    try:
+        target: Path = resolve_path(out_rel)
+    except SandboxError as exc:
+        return {"ok": False, "output": str(exc)}
     target.parent.mkdir(parents=True, exist_ok=True)
 
     lines = [f"# {title}", "", f"> 生成时间: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", ""]
