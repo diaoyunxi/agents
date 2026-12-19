@@ -193,7 +193,7 @@ def main() -> None:
     print(" Agents 已启动: " + url)
     if not auth.get("setup_done"):
         print(" 初始账号: " + str(auth.get("username", "admin")) + " / " + str(auth.get("password", "(已自动生成)")))
-        print(" 请尽快在设置页面中修改默认密码！")
+        print(" 请尽快在设置页修改初始密码！")
     print("=" * 62)
     _serve(host, port, url)
 
