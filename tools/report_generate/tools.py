@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime
+import os
+import uuid
 from pathlib import Path
 
 from common import SandboxError, record_change, relative, resolve_path
@@ -32,6 +34,46 @@ PARAMETERS = {
 }
 
 
+def _safe_write(out_rel: str, body: str) -> Path:
+    """在工作区内创建目录并写文件，任何一级父目录或目标为符号链接时直接失败。
+
+    逐层使用 dir_fd + O_NOFOLLOW，避免「校验后、写入前」父目录被替换成
+    指向工作区外的符号链接（TOCTOU）导致越界写入。
+    """
+
+    root = resolve_path(".")
+    parts = Path(out_rel).parts
+    if not parts or parts[0] in ("/", "\\"):
+        raise SandboxError(f"路径 `{out_rel}` 超出工作区 `{root}` 范围，已拒绝。")
+    dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            if part in ("", ".", ".."):
+                raise SandboxError(f"路径 `{out_rel}` 超出工作区 `{root}` 范围，已拒绝。")
+            try:
+                os.mkdir(part, dir_fd=dir_fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        fd = os.open(
+            parts[-1],
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+            0o644,
+            dir_fd=dir_fd,
+        )
+        try:
+            data = body.encode("utf-8")
+            while data:
+                data = data[os.write(fd, data):]
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
+    return root.joinpath(*parts)
+
+
 def run(title: str, sections: list, conclusion: str = "", outputPath: str = "") -> dict:
     title = (title or "").strip()
     if not title:
@@ -40,13 +82,13 @@ def run(title: str, sections: list, conclusion: str = "", outputPath: str = "") 
         return {"ok": False, "output": "sections 不能为空（至少 1 个章节）"}
 
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    out_rel = (outputPath or "").strip() or f"report_{stamp}.md"
+    # 同一秒内的两次调用也必须得到不同的文件名，避免互相覆盖
+    out_rel = (outputPath or "").strip() or f"report_{stamp}_{uuid.uuid4().hex[:8]}.md"
     # 与其它文件工具一致：路径必须解析到工作区内，绝对路径 / .. 越界一律拒绝
     try:
-        target: Path = resolve_path(out_rel)
+        resolve_path(out_rel)
     except SandboxError as exc:
         return {"ok": False, "output": str(exc)}
-    target.parent.mkdir(parents=True, exist_ok=True)
 
     lines = [f"# {title}", "", f"> 生成时间: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", ""]
     for sec in sections:
@@ -59,7 +101,10 @@ def run(title: str, sections: list, conclusion: str = "", outputPath: str = "") 
         lines += ["## 结论与建议", "", conclusion.strip(), ""]
     body = "\n".join(lines).rstrip() + "\n"
 
-    target.write_text(body, encoding="utf-8")
+    try:
+        target = _safe_write(out_rel, body)
+    except (OSError, SandboxError) as exc:
+        return {"ok": False, "output": f"写入失败: {out_rel}（{exc}）"}
     record_change(target, "create")
     return {"output": f"已生成报告 {relative(target)}（{len(sections)} 章节，{len(body)} 字符）"}
 
