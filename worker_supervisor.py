@@ -373,6 +373,14 @@ class WorkerSupervisor:
         try:
             print(f"[supervisor] worker 异常退出 cid={cid} code={exit_code}，第 {count} 次重拉")
             if count > self.max_restarts:
+                async with self._lock:
+                    # 停止重拉后必须标记预期退出：崩溃的进程对象仍留在 state.proc 里，
+                    # 而 _check_workers 每 0.4s 都会看到 poll() 非空并再次进入本函数，
+                    # 导致崩溃计数无限增长、error/finished 帧被反复投递。
+                    self._expected_exit.add(cid)
+                    state = self._workers.get(cid)
+                    if state is not None:
+                        state.busy = False
                 await self._deliver(cid, "event", {
                     "event": "error",
                     "message": f"agent 子进程连续 {count} 次异常退出，已停止自动重拉；请查看 worker_logs/{_safe(cid)}.log",
