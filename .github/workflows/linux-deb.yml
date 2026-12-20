@@ -1,0 +1,130 @@
+name: Linux DEB (AMD64 / ARM64)
+
+# 一个 workflow 内两条架构线：amd64 跑 x64 runner，arm64 跑原生 ARM runner，
+# 不做 QEMU 交叉构建，venv 里的平台 wheel 与目标架构天然一致。
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 打 tag 时把 .deb 附加到 Release
+
+jobs:
+  build:
+    name: DEB · ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备构建工具
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            python3-venv python3-pip python3-gi gir1.2-webkit2-4.1 dpkg-dev
+
+      - name: 计算版本号
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="0.1.0+dev.${GITHUB_SHA::8}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "构建版本: $V"
+
+      - name: 组装 DEB 目录树
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          A="${{ matrix.arch }}"
+          ST="$RUNNER_TEMP/agents-deb"
+          LIB="$ST/usr/lib/agents"
+          BIN="$ST/usr/bin"
+          DIST="$GITHUB_WORKSPACE/dist"
+          rm -rf "$ST" "$DIST"
+          mkdir -p "$LIB" "$BIN" "$ST/DEBIAN" "$DIST"
+
+          # 源码（不含 .git / CI 文件）
+          git archive --format=tar HEAD | tar -xm -C "$LIB"
+          rm -rf "$LIB/.github"
+
+          # 自带 venv：sys.executable 语义不变，worker 子进程仍能 spawn
+          # --system-site-packages 让 venv 看见系统 apt 的 gi（WebView 内核）
+          python3 -m venv --system-site-packages "$LIB/venv"
+          "$LIB/venv/bin/python" -m pip install -q --upgrade pip
+          "$LIB/venv/bin/python" -m pip install -q -r "$LIB/requirements.txt"
+          # 修正 venv 内脚本 shebang 到安装后的位置（bin/python 是绝对符号链接，
+          # 搬移目录后仍指向系统 python3；pyvenv.cfg 相对 venv 目录，同样有效）
+          for f in $(grep -rl '^#!.*python' "$LIB/venv/bin" 2>/dev/null || true); do
+            sed -i "1s|^#!.*|#!/usr/lib/agents/venv/bin/python|" "$f"
+          done
+
+          # 程序目录运行时要写 config.json / chat/ / .worker_state/，/usr/lib 只读，
+          # 因此启动脚本首次把程序目录复制到用户可写的数据目录再运行。
+          printf '%s\n' \
+            '#!/bin/sh' \
+            'DATA="${XDG_DATA_HOME:-$HOME/.local/share}/agents"' \
+            'if [ ! -f "$DATA/main.py" ]; then' \
+            '  mkdir -p "$DATA"' \
+            '  cp -a /usr/lib/agents/. "$DATA/"' \
+            'fi' \
+            'cd "$DATA" || exit 1' \
+            'exec "$DATA/venv/bin/python" "$DATA/main.py" "$@"' \
+            > "$BIN/agents"
+          chmod 755 "$BIN/agents"
+
+          printf '%s\n' \
+            'Package: agents' \
+            "Version: $V" \
+            'Section: utils' \
+            'Priority: optional' \
+            "Architecture: $A" \
+            'Maintainer: diaoyunxi <diaoyunxi3878@outlook.com>' \
+            'Depends: python3 (>= 3.12)' \
+            'Recommends: libwebkit2gtk-4.1-0, gir1.2-webkit2-4.1, python3-gi' \
+            'Homepage: https://github.com/diaoyunxi/agents' \
+            'Description: Agents - local AI agent workbench' \
+            ' Python backend with Web UI, per-conversation agent workers,' \
+            ' code-based context compression, secret vault and MCP tools.' \
+            > "$ST/DEBIAN/control"
+          # 部分环境 umask 会得到 0777，dpkg-deb 要求 control 目录 <= 0775
+          chmod 755 "$ST/DEBIAN" "$LIB" "$BIN"
+          chmod 644 "$ST/DEBIAN/control"
+
+          dpkg-deb --root-owner-group --build "$ST" "$DIST/agents_${V}_${A}.deb"
+          dpkg-deb -I "$DIST/agents_${V}_${A}.deb" | grep -E 'Package|Version|Architecture|Depends'
+          dpkg-deb -c "$DIST/agents_${V}_${A}.deb" | grep -E 'usr/bin/agents|usr/lib/agents/main.py'
+
+      - name: 依赖冒烟检查
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/agents-deb/usr/lib/agents/venv/bin/python" -c \
+            "import fastapi, uvicorn, httpx, mcp, webview; print('deps ok')"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: agents-deb-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+      - name: 附加到 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.deb
