@@ -433,8 +433,11 @@ class WorkerSupervisor:
                 except OSError:
                     pass
                 continue
-            if (not busy and conn is None and time.time() - last_active > self.idle_ttl):
-                # 空闲回收：标记预期退出，发 shutdown 让 worker 干净退出
+            if not busy and time.time() - last_active > self.idle_ttl:
+                # 空闲回收：标记预期退出，发 shutdown 让 worker 干净退出。
+                # 旧条件额外要求 conn is None，但 _send 恰恰需要 conn 才能把
+                # shutdown 帧送出去；结果在线但空闲的 worker 永远不会被回收，
+                # idle_ttl 形同虚设，且 shutdown 分支事实上不可达。
                 async with self._lock:
                     self._expected_exit.add(cid)
                 await self._send(cid, {"op": "worker.shutdown", "cid": cid})
