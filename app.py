@@ -78,8 +78,14 @@ def _new_token() -> str:
 def _valid_session(token: str) -> bool:
     # 守护进程凭据：CLI 作为本地客户端连接时使用，与 Web 登录会话并存
     local_token = daemon.read_token()
-    if token and local_token and hmac.compare_digest(token, local_token):
-        return True
+    if token and local_token:
+        try:
+            if hmac.compare_digest(token, local_token):
+                return True
+        except TypeError:
+            # compare_digest 的 str 入参只支持 ASCII；cookie / Bearer 是外部输入，
+            # 带非 ASCII 字符时应判为无效会话，而不是抛 TypeError 变成 500。
+            pass
     info = _sessions.get(token)
     if not info:
         return False
