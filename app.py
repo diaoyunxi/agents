@@ -241,14 +241,14 @@ async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
     for key in list_top:
         if key not in (payload or {}):
             continue
-        value = payload[key]
-        if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
-            raise HTTPException(status_code=400, detail=f"{key} 必须是对象数组")
+        error = config.validate_list_update(key, payload[key])
+        if error:
+            raise HTTPException(status_code=400, detail=error)
 
     def _mutate(cfg):
         for key, value in (payload or {}).items():
             if key in list_top:
-                cfg[key] = value
+                config.apply_list_update(cfg, key, value)
             elif key in allowed_top and isinstance(value, dict):
                 # tool_toggles / custom 支持全量替换语义：前端可整体提交最新状态
                 if key in ("tool_toggles", "custom"):
@@ -256,6 +256,8 @@ async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
                 else:
                     cfg.setdefault(key, {}).update(value)
     config.update(_mutate)
+    if "mcp_servers" in (payload or {}):
+        await mcp_manager.reconcile(payload["mcp_servers"])
     return {"ok": True, "config": config.public_config()}
 
 

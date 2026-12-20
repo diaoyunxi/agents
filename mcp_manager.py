@@ -193,6 +193,22 @@ async def status() -> list:
     return out
 
 
+async def reconcile(servers: list) -> None:
+    """配置保存后对账：关闭已停用或已从列表中删除的服务器连接。"""
+
+    active = {_server_id(s) for s in (servers or [])
+              if isinstance(s, dict) and s.get("enabled", True)}
+    for sid, entry in list(_connections.items()):
+        if sid in active:
+            continue
+        if entry.get("stack"):
+            try:
+                await entry["stack"].aclose()
+            except Exception:  # noqa: BLE001
+                pass
+        _connections[sid] = {"closed": True, "tools": [], "error": ""}
+
+
 async def close_all() -> None:
     for sid, entry in list(_connections.items()):
         if entry.get("stack"):

@@ -496,7 +496,7 @@ class OperationDispatcher:
     def _config_get(self, conn: "Connection", data: dict) -> dict:
         return config.public_config()
 
-    def _config_put(self, conn: "Connection", data: dict) -> dict:
+    async def _config_put(self, conn: "Connection", data: dict) -> dict:
         allowed_top = {"ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression"}
         payload = data or {}
 
@@ -517,14 +517,14 @@ class OperationDispatcher:
         for key in list_top:
             if key not in payload:
                 continue
-            value = payload[key]
-            if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
-                raise ValueError(f"{key} 必须是对象数组")
+            error = config.validate_list_update(key, payload[key])
+            if error:
+                raise ValueError(error)
 
         def _mutate(cfg):
             for key, value in payload.items():
                 if key in list_top:
-                    cfg[key] = value
+                    config.apply_list_update(cfg, key, value)
                 elif key in allowed_top and isinstance(value, dict):
                     if key in ("tool_toggles", "custom"):
                         cfg[key] = value
@@ -532,6 +532,8 @@ class OperationDispatcher:
                         cfg.setdefault(key, {}).update(value)
 
         config.update(_mutate)
+        if "mcp_servers" in payload:
+            await mcp_manager.reconcile(payload["mcp_servers"])
         # 广播配置变更
         asyncio.ensure_future(self._registry.broadcast({"op": "config.changed", "ts": int(time.time())}))
         return {"config": config.public_config()}
