@@ -420,18 +420,23 @@ class OperationDispatcher:
         if handler is None:
             await self._reply(conn, msg_id, "error", detail=f"未知操作: {op}")
             return
-        # chat.send / chat.attach 表明该连接正在查看或发起某个会话，
-        # 之后带 conversation_id 的事件只投递给这些订阅者。
-        if op in ("chat.send", "chat.attach"):
-            cid = str((data or {}).get("conversation_id") or "").strip()
-            if cid and hasattr(conn, "subscriptions"):
-                conn.subscriptions.add(cid)
         try:
+            # 非对象的 data 会在这里变成结构化错误，而不是让 .get() 抛异常
+            # 冒泡到 handle_connection 关闭整条 WebSocket。
+            if not isinstance(data, dict):
+                raise ValueError("data 必须是对象")
             result = handler(conn, data)
             # 兼容同步与异步 handler
             if asyncio.iscoroutine(result):
                 result = await result
             await self._reply(conn, msg_id, "ack", data=result)
+            # 仅在请求被接受后才更新订阅，并在切换会话时清掉旧会话，
+            # 避免失败请求留下订阅、或订阅集合随连接生命周期无限增长。
+            if op in ("chat.send", "chat.attach") and hasattr(conn, "subscriptions"):
+                cid = str((result or {}).get("conversation_id") or "").strip() if isinstance(result, dict) else ""
+                if cid:
+                    conn.subscriptions.clear()
+                    conn.subscriptions.add(cid)
         except ValueError as exc:
             await self._reply(conn, msg_id, "error", detail=str(exc))
         except Exception as exc:  # noqa: BLE001
@@ -1004,8 +1009,10 @@ class OperationDispatcher:
         if not conversation_id:
             conversation_id = conversation_store.create(
                 title=message[:24] or "新对话", workspace=workspace)["id"]
-        # 订阅必须早于 tm.start()：start 会立即广播 chat.start 事件
+        # 订阅必须早于 tm.start()：start 会立即广播 chat.start 事件。
+        # 切换会话时先清掉旧订阅，启动失败则回滚，不留无效会话 ID。
         if hasattr(conn, "subscriptions"):
+            conn.subscriptions.clear()
             conn.subscriptions.add(conversation_id)
 
         # 历史消息由后端提供（从 conversation 加载），不再依赖前端传入
@@ -1015,10 +1022,15 @@ class OperationDispatcher:
             # 当前 user_input 由 agent_runtime.build_messages_from_history 追加。
             history = conv.get("messages", [])
 
-        session_id = await self._tm.start(
-            conversation_id, message, history,
-            provider_id, model, workspace, skills_param, mode,
-        )
+        try:
+            session_id = await self._tm.start(
+                conversation_id, message, history,
+                provider_id, model, workspace, skills_param, mode,
+            )
+        except Exception:
+            if hasattr(conn, "subscriptions"):
+                conn.subscriptions.discard(conversation_id)
+            raise
         return {"session_id": session_id, "conversation_id": conversation_id}
 
     async def _chat_stop(self, conn: "Connection", data: dict) -> dict:
@@ -1046,6 +1058,7 @@ class OperationDispatcher:
         pending = await self._tm.pending_questions()
 
         return {
+            "conversation_id": conversation_id,
             "running": still_running,
             "events": events,
             "running_tasks": running,
@@ -1080,7 +1093,7 @@ class OperationDispatcher:
         # 广播问题已回答
         asyncio.ensure_future(self._registry.broadcast({
             "op": "question.answered", "qid": qid, "answer": answer, "ts": int(time.time())
-        }))
+        }, conversation_id=str(item.get("conversation_id") or "")))
         return {"answer": answer}
 
     def _conversations_list(self, conn: "Connection", data: dict) -> dict:
@@ -1319,6 +1332,9 @@ async def handle_connection(websocket: WebSocket,
                 frame = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(frame, dict):
+                await conn.send_json({"op": "error", "detail": "帧必须是对象"})
+                continue
             op = frame.get("op", "")
             msg_id = frame.get("msg_id", "")
 
@@ -1346,33 +1362,37 @@ async def handle_connection(websocket: WebSocket,
                 await conn.send_json({"op": "auth_result", "ok": True})
                 continue
 
-            if op == "resync":
-                # 重连回放：发送缓冲事件 + 挂起问题 + 运行中任务状态
-                replay: dict = {}
-                conv_id = str(frame.get("conversation_id") or frame.get("last_event_id") or "")
-                if conv_id and hasattr(conn, "subscriptions"):
-                    conn.subscriptions.add(conv_id)
-                if task_manager:
-                    events = []
-                    if conv_id:
-                        events = task_manager.buffered_events(conv_id)
-                    else:
-                        # 前端未指定会话时回放所有仍在运行的任务
-                        for cid in list(task_manager.running_states()):
-                            events.extend(task_manager.buffered_events(cid))
-                        events.sort(key=lambda e: (e.get("ts") or 0, e.get("seq") or 0))
-                    if events:
-                        replay["events"] = events
-                if task_manager:
-                    replay["pending_questions"] = await task_manager.pending_questions()
-                    replay["running_tasks"] = task_manager.running_states()
-                await conn.send_json({"op": "reconnect", **replay})
-                continue
-
-            # 未认证的请求直接拒绝
+            # 未认证的请求直接拒绝（resync 也必须先认证，否则会读到其它会话的私有事件）
             if not conn.authenticated and op != "auth":
                 await conn.send_json({"op": "error", "msg_id": msg_id,
                                       "detail": "未认证"})
+                continue
+
+            if op == "resync":
+                # 重连回放：只回放本连接已订阅会话的缓冲事件与挂起问题，
+                # 过滤规则与实时广播的 _visible 保持一致。
+                replay: dict = {}
+                conv_id = str(frame.get("conversation_id") or frame.get("last_event_id") or "")
+                if conv_id and hasattr(conn, "subscriptions"):
+                    # 先订阅、再取快照：快照与订阅之间到达的事件通过实时广播补上，不会丢。
+                    conn.subscriptions.clear()
+                    conn.subscriptions.add(conv_id)
+                if task_manager:
+                    events = []
+                    for cid in list(getattr(conn, "subscriptions", ())):
+                        events.extend(task_manager.buffered_events(cid))
+                    events = [e for e in events
+                              if registry._visible(conn, str(e.get("conversation_id") or ""))]
+                    events.sort(key=lambda e: (e.get("ts") or 0, e.get("seq") or 0))
+                    if events:
+                        replay["events"] = events
+                    pending = await task_manager.pending_questions()
+                    replay["pending_questions"] = [
+                        q for q in pending
+                        if registry._visible(conn, str(q.get("conversation_id") or ""))
+                    ]
+                    replay["running_tasks"] = task_manager.running_states()
+                await conn.send_json({"op": "reconnect", **replay})
                 continue
 
             if dispatcher:

@@ -843,7 +843,9 @@ function onReconnect(data) {
   // 若当前对话有运行中任务，用 chat.attach 补齐恢复：
   // - 连接断开重连：resync 已回放缓冲事件（replayed=true），attach 只恢复按钮/挂起问题
   // - 连接从未断开（重新打开页面/CLI）：attach 完整回放事件并重新渲染线程
-  if (currentConvId && running[currentConvId]) {
+  // 总是重新附加当前选中的会话：即使它此刻空闲，之后被其它标签页启动时
+  // 也能通过 chat.attach 建立订阅并收到实时事件（不再依赖 running_tasks 快照）。
+  if (currentConvId) {
     attachRunningConversation(currentConvId, events.length > 0);
   }
 }
@@ -888,7 +890,10 @@ async function attachRunningConversation(id, replayed) {
 
 // 监听 chat_event（后端 agent_runtime 推的事件流）
 function onChatEvent(ev) {
-  if (!cur || !ev.conversation_id || ev.conversation_id !== currentConvId) return;
+  if (!ev.conversation_id || ev.conversation_id !== currentConvId) return;
+  // 重连后页面可能还没有当前回复块（会话原本空闲），此时也要接住实时事件，
+  // 否则快照到 attach 之间、或其它标签页刚启动的事件会被丢弃。
+  if (!cur) cur = newAssistant();
   handleEvent(ev);
 }
 
