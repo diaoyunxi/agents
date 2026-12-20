@@ -1904,11 +1904,21 @@ class CLI:
         for key in ("idle_ttl", "max_restarts", "restart_backoff", "restart_cap"):
             print("  {0:<22} {1}".format("worker." + key,
                                          (cfg.get("worker") or {}).get(key)))
+        section("密钥栏")
+        vault = cfg.get("vault") or []
+        if vault:
+            for item in vault:
+                key = str(item.get("key") or "")[:20]
+                state = "已启用" if item.get("enabled", True) is not False else "已停用"
+                stored = "已设置（加密存放）" if item.get("has_value") else "未设置值"
+                print(f"  |{key:<20}| {state} · {stored}")
+        else:
+            print("  （无，可在设置页「技能与提示词 → 密钥栏」添加）")
         section("其它")
         print("  提供商 {0} · 工具开关 {1} · 自定义 Prompt {2} · MCP {3}".format(
             len(cfg.get("providers") or []), len(cfg.get("tool_toggles") or {}),
             len(cfg.get("custom_prompts") or []), len(cfg.get("mcp_servers") or [])))
-        self.note("修改配置请用 /set <键> <值>，/config 查看完整配置。")
+        self.note("修改配置请用 /set <键> <值>，/config 查看完整配置；密钥请在设置页管理。")
 
     @command("set", "/set [键 值]", "查看或修改配置项", "设置")
     def cmd_set(self, rest: list[str]) -> None:

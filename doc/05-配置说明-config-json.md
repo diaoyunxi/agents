@@ -18,7 +18,16 @@
 | `web_search` | 联网搜索：`provider`（duckduckgo/brave/tavily）、`api_key`、`max_results`、`timeout` |
 | `ui` | `theme`；`browser`（`embedded` 内置轻量 WebView 窗口 / `system` 显式回退系统浏览器 / `none` 不弹窗，默认 `embedded`）；`window`（`width`、`height`、`title`）。无图形界面或缺少运行库时只打印 URL，不回退系统浏览器 |
 | `worker` | 每对话子进程：`idle_ttl`（空闲回收秒数，默认 600）、`max_restarts`（连续崩溃重拉上限，默认 5）、`restart_backoff`（重拉退避基数秒，默认 1.0，按 1/2/4/8/16… 递增）、`restart_cap`（单次退避上限秒，默认 60） |
+| `vault` | 密钥栏列表：`id`、`key`（键名）、`enabled`、`enc_key`/`iv`/`ciphertext`（加密后的值）。请通过设置页「技能与提示词 → 密钥栏」管理，不要手工编辑密文；公开配置视图只返回键名与 `has_value` |
 | `compression` | 代码式上下文压缩：`enabled`（默认 true）、`context_window`（设定的上下文长度，估算 token，默认 128000）、`trigger_ratio`（占比阈值，默认 0.8，与 context_window 相乘）、`trigger_chars`（绝对字符阈值，0=关闭；两个阈值任一命中即触发）、`keep_recent_tool_rounds`（保留最近几轮工具结果全文，默认 2）、`max_output_chars`（单条工具输出上限，默认 2000）、`dedupe`（折叠重复消息/重复输出，默认 true）、`min_gain_ratio`（收益低于此比例则不改写，默认 0.05） |
+
+### 密钥栏的行为与边界
+
+- 值用随机 key/iv + AES-CBC 加密（缺 `cryptography` 时退回 XOR），密文与密钥材料同存 `config.json`：防肉眼直读，不是硬件级保密，仍需靠文件权限保护。
+- 替换只认整值精确匹配的 `|KEY|`；`\|KEY\|` 表示字面量 `|KEY|`，去掉转义后不再替换。键名可用字母、数字、下划线、点、连字符，最长 64 字符，同名忽略大小写，最多 50 项，值最长 4096 字符。
+- 真实值只在传给工具的那一刻出现：事件流、会话文件、`.worker_state/` 续跑快照里都是占位符；工具输出若原样回显真实值会被换回占位符（长度 <4 的值不脱敏，变换过的值覆盖不到）。
+- 每次工具派发前重读配置，改值/启停/删除后下一次调用即生效；引用未配置或停用的键会拒绝本次调用，并给出只含键名的可用占位符列表。
+- 已启用键名会自动注入 System Prompt 的用法说明（只列键名，绝不含值）；极简模式不注入。
 
 ### 自动压缩的行为与边界
 

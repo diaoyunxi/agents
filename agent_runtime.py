@@ -19,6 +19,7 @@ import function_tools
 import interaction
 import mcp_manager
 import prompt_builder
+import secret_vault
 import skill_loader
 import tool_parser
 from common import ChangeCollector
@@ -608,11 +609,21 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                 stopped = False
                 for nc in native_calls:
                     name = nc["name"]
-                    args = nc["arguments"]
                     call_id = str(nc.get("id") or "")
+                    # 密钥栏：只把占位符版参数发给前端/事件流/会话文件，
+                    # 真实值仅在 _dispatch 调用时出现。每次派发前重新读配置。
+                    res = secret_vault.resolve_arguments(nc["arguments"])
+                    args = res.display
+                    resolved_args = res.resolved
                     # 每个调用都先发 tool_start，便于后端按 id 完整收集 tool_calls
                     yield {"event": "tool_start", "tool": name, "arguments": args,
                            "thought": "", "tool_call_id": call_id}
+                    if res.missing:
+                        msg = secret_vault.missing_message(res.missing)
+                        tool_messages.append({"role": "tool", "tool_call_id": call_id, "content": msg})
+                        yield {"event": "tool_end", "tool": name, "arguments": args,
+                               "tool_call_id": call_id, "ok": False, "output": msg}
+                        continue
                     deny = _check_allowed(name, limits)
                     if deny:
                         tool_messages.append({"role": "tool", "tool_call_id": call_id, "content": deny})
@@ -635,7 +646,7 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                             continue
                         total_calls += 1
                         round_calls += 1
-                    outcome = await _dispatch(name, args)
+                    outcome = await _dispatch(name, resolved_args)
                     outcome = dict(outcome)
                     outcome["tool"] = name
                     outcome["arguments"] = args
@@ -647,13 +658,16 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                         answer = await _ask_and_wait(outcome)
                         outcome["output"] = "用户的选择: {0}".format(answer)
 
+                    # 工具输出/错误回显统一脱敏，避免真实密钥顺着重放/快照泄漏
+                    outcome["output"] = secret_vault.mask_text(
+                        str(outcome.get("output", ""))[:20000])
                     yield {
                         "event": "tool_end",
                         "tool": name,
                         "arguments": args,
                         "tool_call_id": call_id,
                         "ok": bool(outcome.get("ok", True)),
-                        "output": str(outcome.get("output", ""))[:20000],
+                        "output": outcome["output"],
                     }
                     yield {"event": "changes", "changes": collector.snapshot()}
                     tool_messages.append(_tool_message(
@@ -727,10 +741,19 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
             stopped = False
             for call_index, call in enumerate(inline_calls):
                 name = call["tool"]
-                args = call["arguments"]
                 call_id = "inline_{0}_{1}".format(round_index, call_index)
+                # 密钥栏：与函数调用路径同一套解析，真实值只进 _dispatch
+                res = secret_vault.resolve_arguments(call["arguments"])
+                args = res.display
+                resolved_args = res.resolved
                 yield {"event": "tool_start", "tool": name, "arguments": args,
                        "thought": call.get("thought", ""), "tool_call_id": call_id}
+                if res.missing:
+                    msg = secret_vault.missing_message(res.missing)
+                    results.append({"tool": name, "arguments": args, "ok": False, "output": msg})
+                    yield {"event": "tool_end", "tool": name, "arguments": args,
+                           "tool_call_id": call_id, "ok": False, "output": msg}
+                    continue
                 deny = _check_allowed(name, limits)
                 if deny:
                     results.append({"tool": name, "arguments": args, "ok": False, "output": deny})
@@ -753,7 +776,7 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                         continue
                     total_calls += 1
                     round_calls += 1
-                outcome = await _dispatch(name, args)
+                outcome = await _dispatch(name, resolved_args)
                 outcome = dict(outcome)
                 outcome["tool"] = name
                 outcome["arguments"] = args
@@ -768,6 +791,8 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                     answer = await _ask_and_wait(outcome)
                     outcome["output"] = "用户的选择: {0}".format(answer)
 
+                outcome["output"] = secret_vault.mask_text(
+                    str(outcome.get("output", ""))[:20000])
                 results.append(outcome)
                 yield {
                     "event": "tool_end",
@@ -775,7 +800,7 @@ async def run_chat(user_input, history=None, provider_id="", model="", skill_nam
                     "arguments": args,
                     "tool_call_id": call_id,
                     "ok": bool(outcome.get("ok", True)),
-                    "output": str(outcome.get("output", ""))[:20000],
+                    "output": outcome["output"],
                 }
                 yield {"event": "changes", "changes": collector.snapshot()}
 

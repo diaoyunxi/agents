@@ -39,6 +39,7 @@ function paintAll() {
   paintCustomCfg();
   paintMcp();
   paintCustomPrompts();
+  paintVault();
   paintParams();
   paintCompression();
   paintSudo();
@@ -747,6 +748,126 @@ document.getElementById('saveCustomPrompt').onclick = async function () {
   finally { this.disabled = false; }
 };
 
+/* ---------- 密钥栏 ---------- */
+let _vault = [];
+
+function paintVault() {
+  _vault = Array.isArray(cfg.vault) ? cfg.vault : [];
+  renderVault();
+}
+
+async function refreshVault() {
+  const res = await ws.call('vault.list');
+  _vault = Array.isArray(res.vault) ? res.vault : [];
+  cfg.vault = _vault;
+  renderVault();
+}
+
+function renderVault() {
+  const box = document.getElementById('vaultList');
+  box.innerHTML = '';
+  document.getElementById('vaultCount').textContent = _vault.length;
+  if (!_vault.length) {
+    box.innerHTML = '<div class="empty">还没有密钥，点击「添加密钥」创建</div>';
+    return;
+  }
+  _vault.forEach(function (v) {
+    const enabled = v.enabled !== false;
+    const row = el('div', 'list-row' + (enabled ? '' : ' prompt-disabled'));
+    const g = el('div', 'grow');
+    const title = el('div', 'prompt-title-line');
+    title.appendChild(el('span', 'nm', '|' + (v.key || '') + '|'));
+    title.appendChild(el('span', 'badge' + (enabled ? ' green' : ''), enabled ? '已启用' : '已停用'));
+    g.appendChild(title);
+    g.appendChild(el('div', 'sub2', v.has_value ? '值已设置（加密存放，不回显）' : '尚未设置值'));
+    row.appendChild(g);
+
+    const actions = el('div', 'prompt-actions');
+    const edit = el('button', 'ghost', '编辑');
+    edit.onclick = function () { openVaultEditor(v); };
+    actions.appendChild(edit);
+
+    const toggle = el('button', 'ghost', enabled ? '停用' : '启用');
+    toggle.onclick = async function () {
+      this.disabled = true;
+      try {
+        await ws.call('vault.update', { id: v.id, enabled: !enabled });
+        await refreshVault();
+        await paintPrompt();
+        markSaved(v.key + (enabled ? ' 已停用' : ' 已启用'));
+        toast(enabled ? '密钥已停用' : '密钥已启用', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+      finally { this.disabled = false; }
+    };
+    actions.appendChild(toggle);
+
+    const del = el('button', 'danger', '删除');
+    del.onclick = async function () {
+      if (!confirm('确认删除密钥「' + (v.key || '') + '」？此操作不可撤销。')) return;
+      this.disabled = true;
+      try {
+        await ws.call('vault.delete', { id: v.id });
+        if (document.getElementById('vaultId').value === v.id) closeVaultEditor();
+        await refreshVault();
+        await paintPrompt();
+        markSaved('密钥已删除');
+        toast('密钥已删除', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+      finally { this.disabled = false; }
+    };
+    actions.appendChild(del);
+    row.appendChild(actions);
+    box.appendChild(row);
+  });
+}
+
+function openVaultEditor(item) {
+  const editing = Boolean(item && item.id);
+  document.getElementById('vaultFormTitle').textContent = editing ? '编辑密钥' : '添加密钥';
+  document.getElementById('vaultId').value = editing ? item.id : '';
+  document.getElementById('vaultKey').value = editing ? (item.key || '') : '';
+  document.getElementById('vaultValue').value = '';
+  document.getElementById('vaultValue').placeholder = editing
+    ? '留空 = 不修改已保存的值' : '输入要保存的密钥值';
+  setChecked('vaultEnabled', editing ? item.enabled !== false : true);
+  document.getElementById('vaultEditor').style.display = 'block';
+  document.getElementById('vaultKey').focus();
+}
+
+function closeVaultEditor() {
+  document.getElementById('vaultEditor').style.display = 'none';
+  document.getElementById('vaultId').value = '';
+  document.getElementById('vaultValue').value = '';
+}
+
+document.getElementById('showVaultEditor').onclick = function () { openVaultEditor(null); };
+document.getElementById('cancelVault').onclick = closeVaultEditor;
+
+document.getElementById('saveVault').onclick = async function () {
+  const id = document.getElementById('vaultId').value;
+  const key = document.getElementById('vaultKey').value.trim();
+  const value = document.getElementById('vaultValue').value;
+  if (!key) { toast('请输入键名', 'err'); document.getElementById('vaultKey').focus(); return; }
+  if (!id && !value) { toast('请输入密钥值', 'err'); document.getElementById('vaultValue').focus(); return; }
+  this.disabled = true;
+  try {
+    const payload = { key: key, enabled: isChecked('vaultEnabled') };
+    if (value) payload.value = value;
+    if (id) {
+      payload.id = id;
+      await ws.call('vault.update', payload);
+    } else {
+      await ws.call('vault.add', payload);
+    }
+    closeVaultEditor();
+    await refreshVault();
+    await paintPrompt();
+    markSaved(id ? '密钥已更新' : '密钥已添加');
+    toast(id ? '密钥已更新并生效' : '密钥已添加并生效', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+  finally { this.disabled = false; }
+};
+
 /* ---------- 技能与提示词 ---------- */
 function paintSkills() {
   const box = document.getElementById('skillList');
@@ -842,6 +963,7 @@ async function paintSys() {
 document.querySelector('#tabs').addEventListener('click', function () {
   if (document.querySelector('#tabs .on').dataset.tab === 'prompt') {
     paintSkills();
+    refreshVault().catch(err => toast(err.message, 'err'));
     refreshCustomPrompts()
       .then(() => paintPrompt())
       .catch(err => toast(err.message, 'err'));

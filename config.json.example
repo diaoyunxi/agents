@@ -30,6 +30,7 @@
     "require_confirmation": []
   },
   "mcp_servers": [],
+  "vault": [],
   "compression": {
     "enabled": true,
     "context_window": 128000,

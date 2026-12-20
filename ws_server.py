@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 import time
 import uuid
@@ -948,6 +949,117 @@ class OperationDispatcher:
         config.update(_mutate)
         return {"id": prompt_id}
 
+    # ---- 密钥栏（值加密存放，公开视图只回键名与是否设置） ----
+
+    _VAULT_KEY_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+    _VAULT_KEY_MAX = 64
+    _VAULT_VALUE_MAX = 4096
+    _VAULT_COUNT_MAX = 50
+
+    def _vault_public(self, item: dict) -> dict:
+        return {"id": item.get("id"), "key": item.get("key"),
+                "enabled": item.get("enabled", True) is not False,
+                "has_value": bool(item.get("ciphertext"))}
+
+    def _vault_list(self, cfg: dict) -> list:
+        items = cfg.get("vault")
+        if not isinstance(items, list):
+            items = []
+            cfg["vault"] = items
+        return items
+
+    def _vault_values(self, data: dict, current: dict | None = None) -> dict:
+        if current is not None and not any(k in data for k in ("key", "value", "enabled")):
+            raise ValueError("没有可更新的密钥字段")
+        values = dict(current or {})
+        key = values.get("key", "")
+        if "key" in data:
+            key = str(data["key"] or "").strip()
+        if not key:
+            raise ValueError("键名不能为空")
+        if len(key) > self._VAULT_KEY_MAX:
+            raise ValueError(f"键名不能超过 {self._VAULT_KEY_MAX} 个字符")
+        if not self._VAULT_KEY_RE.match(key):
+            raise ValueError("键名只能用字母、数字、下划线、点、连字符，且以字母/数字/下划线开头")
+        values["key"] = key
+        if "enabled" in data:
+            if type(data["enabled"]) is not bool:
+                raise ValueError("enabled 必须是布尔值")
+            values["enabled"] = data["enabled"]
+        elif "enabled" not in values:
+            values["enabled"] = True
+        raw = data.get("value")
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError("value 必须是字符串")
+        if isinstance(raw, str) and raw.strip():
+            if len(raw) > self._VAULT_VALUE_MAX:
+                raise ValueError(f"密钥值不能超过 {self._VAULT_VALUE_MAX} 个字符")
+            values.update(config.encrypt_secret(raw))
+        elif current is None:
+            raise ValueError("密钥值不能为空")
+        # 留空的 value 表示不修改已存密文（列表不回显明文）；id 由调用方设置
+        return {"key": key, "enabled": values["enabled"],
+                **{k: values[k] for k in ("enc_key", "iv", "ciphertext") if k in values}}
+
+    def _assert_vault_key(self, items: list, key: str, exclude_id: str = "") -> None:
+        normalized = key.casefold()
+        for item in items:
+            if (isinstance(item, dict) and item.get("id") != exclude_id
+                    and str(item.get("key", "")).strip().casefold() == normalized):
+                raise ValueError("已存在同名密钥键，请使用其它键名")
+
+    def _vault_list_op(self, conn: Connection, data: dict) -> dict:
+        return {"vault": config.public_config().get("vault", [])}
+
+    def _vault_add(self, conn: Connection, data: dict) -> dict:
+        values = self._vault_values(data)
+        item = {"id": "vault_" + secrets.token_hex(6), **values}
+
+        def _mutate(cfg):
+            items = self._vault_list(cfg)
+            if len(items) >= self._VAULT_COUNT_MAX:
+                raise ValueError(f"最多可保存 {self._VAULT_COUNT_MAX} 个密钥")
+            self._assert_vault_key(items, item["key"])
+            items.append(item)
+
+        config.update(_mutate)
+        return {"vault": self._vault_public(item)}
+
+    def _vault_update(self, conn: Connection, data: dict) -> dict:
+        vault_id = str(data.get("id", ""))
+        current = next((item for item in config.get("vault", []) or []
+                        if isinstance(item, dict) and item.get("id") == vault_id), None)
+        if current is None:
+            raise ValueError("密钥不存在")
+        values = self._vault_values(data, current)
+        item = {"id": vault_id, **values}
+
+        def _mutate(cfg):
+            items = self._vault_list(cfg)
+            existing = next((e for e in items if isinstance(e, dict) and e.get("id") == vault_id), None)
+            if existing is None:
+                raise ValueError("密钥不存在")
+            self._assert_vault_key(items, item["key"], exclude_id=vault_id)
+            existing.clear()
+            existing.update(item)
+
+        config.update(_mutate)
+        return {"vault": self._vault_public(item)}
+
+    def _vault_delete(self, conn: Connection, data: dict) -> dict:
+        vault_id = str(data.get("id", ""))
+
+        def _mutate(cfg):
+            items = self._vault_list(cfg)
+            index = next((idx for idx, item in enumerate(items)
+                          if isinstance(item, dict) and item.get("id") == vault_id), None)
+            if index is None:
+                raise ValueError("密钥不存在")
+            items.pop(index)
+
+        config.update(_mutate)
+        return {"id": vault_id}
+
     async def _prompt_get(self, conn: "Connection", data: dict) -> dict:
         await mcp_manager.refresh_prompt()
         text = prompt_builder.build_system_prompt()
@@ -1210,6 +1322,10 @@ class OperationDispatcher:
         "prompts.add": None,
         "prompts.update": None,
         "prompts.delete": None,
+        "vault.list": None,
+        "vault.add": None,
+        "vault.update": None,
+        "vault.delete": None,
         "prompt.get": None,
         "mcp.list": None,
         "mcp.refresh": None,
@@ -1264,6 +1380,10 @@ class OperationDispatcher:
             "prompts.add": self._prompts_add,
             "prompts.update": self._prompts_update,
             "prompts.delete": self._prompts_delete,
+            "vault.list": self._vault_list_op,
+            "vault.add": self._vault_add,
+            "vault.update": self._vault_update,
+            "vault.delete": self._vault_delete,
             "prompt.get": self._prompt_get,
             "mcp.list": self._mcp_list,
             "mcp.refresh": self._mcp_refresh,

@@ -204,6 +204,31 @@
       <div id="customPromptList" class="prompt-list"></div>
     </div>
     <div class="card">
+      <h3>密钥栏 <span class="badge" id="vaultCount">0</span></h3>
+      <div class="nav-row" style="margin-top:0;padding-top:0;border-top:0">
+        <span class="hint">模型在工具参数里写 |键|，执行前才替换为真实值；值加密存放、不回显、不发给模型</span>
+        <button class="primary" id="showVaultEditor">添加密钥</button>
+      </div>
+      <div id="vaultEditor" class="prompt-editor" style="display:none">
+        <h4 id="vaultFormTitle">添加密钥</h4>
+        <input id="vaultId" type="hidden">
+        <label><span class="label">键名</span><input id="vaultKey" maxlength="64" placeholder="例如：GH_TOKEN（占位符即 |GH_TOKEN|）" autocomplete="off"></label>
+        <label><span class="label">值</span><input id="vaultValue" type="password" maxlength="4096" placeholder="编辑时留空 = 不修改已保存的值" autocomplete="new-password"></label>
+        <div class="prompt-form-meta">
+          <label class="check-row"><input id="vaultEnabled" type="checkbox" checked><span>保存后立即启用</span></label>
+          <span class="hint">值不会进入模型上下文、事件流与会话文件</span>
+        </div>
+        <div class="nav-row">
+          <span class="hint">若参数值本就是字面量 |KEY|，写成 \|KEY\|</span>
+          <div>
+            <button class="ghost" id="cancelVault">取消</button>
+            <button class="primary" id="saveVault">保存密钥</button>
+          </div>
+        </div>
+      </div>
+      <div id="vaultList" class="prompt-list"></div>
+    </div>
+    <div class="card">
       <h3>技能（skills/ 目录，一个技能一个 md 文件）</h3>
       <div id="skillList"></div>
     </div>

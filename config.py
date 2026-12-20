@@ -72,6 +72,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tool_toggles": {},  # 工具允许开关：{工具名: true/false}；缺省视为启用
     "custom": {},        # 自定义配置：任意键值，工具可通过 tools.get_custom_config() 读取
     "custom_prompts": [],  # 用户自定义 Prompt：{id, name, content, enabled}
+    "vault": [],           # 密钥栏：{id, key, enabled, enc_key, iv, ciphertext}
     "mcp_servers": [],
     "web_search": {
         "provider": "duckduckgo",
@@ -510,6 +511,51 @@ def verify_sudo_password(password: str, sudo_cfg: dict[str, Any] | None) -> bool
         return False
 
 
+def encrypt_secret(value: str) -> dict[str, str]:
+    """把任意字符串加密成可存入 config.json 的密文块（密钥栏用）。
+
+    与 sudo 密码同一套机制：随机 key/iv + AES-CBC（或最小依赖下的 XOR），
+    作用是防肉眼直读 config.json；key 与 iv 仍随配置保存，不是硬件级保密。
+    """
+    raw = str(value or "").encode("utf-8")
+    key = secrets.token_bytes(32)
+    iv = secrets.token_bytes(16)
+    if _hazmat_padding is not None:
+        padder = _hazmat_padding.PKCS7(128).padder()
+        padded = padder.update(raw) + padder.finalize()
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+        encryptor = cipher.encryptor()
+        ciphertext = encryptor.update(padded) + encryptor.finalize()
+    else:
+        ciphertext = _fallback_xor(key, iv, raw)
+    return {
+        "enc_key": base64.b64encode(key).decode("ascii"),
+        "iv": base64.b64encode(iv).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+    }
+
+
+def decrypt_secret(block: dict | None) -> str:
+    """解密密钥栏密文块；损坏或字段缺失时返回空串。"""
+    if not isinstance(block, dict) or not block.get("ciphertext"):
+        return ""
+    try:
+        key = base64.b64decode(str(block.get("enc_key") or ""))
+        iv = base64.b64decode(str(block.get("iv") or ""))
+        ciphertext = base64.b64decode(str(block.get("ciphertext") or ""))
+        if _hazmat_padding is not None:
+            cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+            decryptor = cipher.decryptor()
+            padded = decryptor.update(ciphertext) + decryptor.finalize()
+            unpadder = _hazmat_padding.PKCS7(128).unpadder()
+            raw = unpadder.update(padded) + unpadder.finalize()
+        else:
+            raw = _fallback_xor(key, iv, ciphertext)
+        return raw.decode("utf-8", errors="strict")
+    except Exception:
+        return ""
+
+
 def public_config(include_secrets: bool = False) -> dict[str, Any]:
     """给前端使用的配置视图，可选择隐藏 api_key。"""
 
@@ -539,4 +585,10 @@ def public_config(include_secrets: bool = False) -> dict[str, Any]:
     sudo["has_password"] = bool(sudo.get("ciphertext"))
     for key in ("key", "iv", "ciphertext"):
         sudo.pop(key, None)
+    for item in config.get("vault", []) or []:
+        if not isinstance(item, dict):
+            continue
+        item["has_value"] = bool(item.get("ciphertext"))
+        for key in ("enc_key", "iv", "ciphertext"):
+            item.pop(key, None)
     return config

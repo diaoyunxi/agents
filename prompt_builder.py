@@ -143,6 +143,11 @@ def build_system_prompt(extra: str = "", skill_names=None, minimal: bool = False
     custom_prompts = build_custom_prompt_section()
     if custom_prompts:
         parts.append(custom_prompts)
+    # 密钥栏：只注入键名占位符与用法，绝不注入真实值
+    from secret_vault import build_prompt_section as _vault_section
+    vault_note = _vault_section()
+    if vault_note:
+        parts.append(vault_note)
     if extra.strip():
         parts.append(extra.strip())
     return "\n\n".join(p for p in parts if p)
