@@ -148,11 +148,37 @@ def _backup() -> None:
     try:
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        shutil.copy2(CONFIG_PATH, BACKUP_DIR / f"config-{stamp}.json")
+        dest = BACKUP_DIR / f"config-{stamp}.json"
+        shutil.copy2(CONFIG_PATH, dest)
+        # copy2 会保留源文件权限；备份里同样含密钥，必须强制收紧
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
         backups = sorted(BACKUP_DIR.glob("config-*.json"))
         for old in backups[:-20]:
             old.unlink(missing_ok=True)
     except Exception:  # noqa: BLE001
+        pass
+
+
+def _write_secret_file(path: Path, text: str) -> None:
+    """以 0600 写入含密钥的文件再原子替换，避免 umask 造成的可读窗口。"""
+
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fd = -1
+    finally:
+        if fd != -1:
+            os.close(fd)
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
         pass
 
 
@@ -188,6 +214,12 @@ def load(force: bool = False) -> dict[str, Any]:
             return _cache
         if not force and _cache and abs(mtime - _cache_mtime) < 1e-6:
             return _cache
+        # 存量部署的 config.json 可能是 0644，加载时就要收紧，不能等下一次 save
+        try:
+            if CONFIG_PATH.stat().st_mode & 0o077:
+                os.chmod(CONFIG_PATH, 0o600)
+        except OSError:
+            pass
         try:
             raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
@@ -208,9 +240,7 @@ def save(config: dict[str, Any]) -> dict[str, Any]:
         merged = _deep_merge(DEFAULT_CONFIG, config or {})
         if CONFIG_PATH.exists():
             _backup()
-        tmp = CONFIG_PATH.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, CONFIG_PATH)
+        _write_secret_file(CONFIG_PATH, json.dumps(merged, indent=2, ensure_ascii=False))
         _cache = merged
         _cache_mtime = CONFIG_PATH.stat().st_mtime
         _notify(merged)
@@ -307,7 +337,14 @@ def _restore_list_secrets(key: str, submitted: dict, stored: dict) -> dict:
     elif key == "providers":
         if not item.get("api_key") and item.get("has_api_key") and stored.get("api_key"):
             item["api_key"] = stored["api_key"]
+        headers, stored_headers = item.get("headers"), stored.get("headers")
+        if isinstance(headers, dict) and isinstance(stored_headers, dict):
+            item["headers"] = {
+                k: (stored_headers[k] if v == _MASKED_HEADER and k in stored_headers else v)
+                for k, v in headers.items()
+            }
         item.pop("has_api_key", None)
+        item.pop("has_headers", None)
     return item
 
 
@@ -482,6 +519,11 @@ def public_config(include_secrets: bool = False) -> dict[str, Any]:
             if provider.get("api_key"):
                 provider["api_key"] = ""
                 provider["has_api_key"] = True
+            # 自定义 headers 也可能携带 Authorization 等凭据，同样只给「已配置」提示
+            headers = provider.get("headers")
+            if isinstance(headers, dict) and headers:
+                provider["headers"] = {k: _MASKED_HEADER for k in headers}
+                provider["has_headers"] = True
     for server in config.get("mcp_servers", []):
         server.pop("env", None)
         for item in server.get("headers", {}).keys():

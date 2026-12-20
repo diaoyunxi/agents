@@ -557,7 +557,8 @@ class OperationDispatcher:
         return {"config": config.public_config()}
 
     def _config_reload(self, conn: "Connection", data: dict) -> dict:
-        return {"config": config.load(force=True)}
+        config.load(force=True)
+        return {"config": config.public_config()}
 
     def _providers_list(self, conn: "Connection", data: dict) -> dict:
         if _needs_fallback_seed(config.load()):
@@ -1295,6 +1296,8 @@ class Connection:
     websocket: WebSocket
     conn_id: str = field(default_factory=lambda: "c_" + secrets.token_hex(6))
     authenticated: bool = False
+    # 认证时使用的 token，用于长连接期间会话过期/撤销后的重新校验
+    auth_token: str = ""
     # 该连接当前查看/发起的会话；带 conversation_id 的事件只发给这里的订阅者
     subscriptions: set[str] = field(default_factory=set)
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -1371,6 +1374,7 @@ async def handle_connection(websocket: WebSocket,
                                           "detail": "认证失败"})
                     continue
                 conn.authenticated = True
+                conn.auth_token = token
                 await conn.send_json({"op": "auth_result", "ok": True})
                 continue
 
@@ -1381,6 +1385,14 @@ async def handle_connection(websocket: WebSocket,
                 continue
 
             if op == "resync":
+                # 长连接可能在会话过期/被撤销后仍保持 authenticated=True，回放前重新校验
+                if auth_checker and not auth_checker(getattr(conn, "auth_token", "")):
+                    conn.authenticated = False
+                    conn.subscriptions.clear()
+                    await conn.send_json({"op": "error", "msg_id": msg_id,
+                                          "detail": "会话已过期，请重新登录"})
+                    await conn.close(code=1008)
+                    break
                 # 重连回放：只回放本连接已订阅会话的缓冲事件与挂起问题，
                 # 过滤规则与实时广播的 _visible 保持一致。
                 replay: dict = {}

@@ -48,6 +48,12 @@ app = FastAPI(title="Agents", version="2.0.0")
 
 
 def _load_sessions() -> dict:
+    # 权限收紧失败不应导致已有会话被判为无效（与读取/解析错误分开处理）
+    try:
+        if SESSION_FILE.exists() and SESSION_FILE.stat().st_mode & 0o077:
+            os.chmod(SESSION_FILE, 0o600)
+    except OSError:
+        pass
     try:
         data = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -57,7 +63,7 @@ def _load_sessions() -> dict:
 
 def _save_sessions() -> None:
     try:
-        SESSION_FILE.write_text(json.dumps(_sessions), encoding="utf-8")
+        config._write_secret_file(SESSION_FILE, json.dumps(_sessions))
     except OSError:
         pass
 
@@ -88,12 +94,21 @@ def _logout_current(token: str) -> None:
     _save_sessions()
 
 
+def _request_tokens(request: Request) -> list[str]:
+    """返回请求携带的所有候选凭据（cookie 与 Authorization: Bearer）。"""
+
+    tokens = [request.cookies.get("agents_token", "")]
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        tokens.append(auth[7:].strip())
+    return tokens
+
+
 def _auth_ok(request: Request) -> bool:
-    """判断当前请求是否已持有有效登录会话。"""
+    """判断当前请求是否已持有有效登录会话：cookie 与 Bearer 独立校验，任一有效即通过。"""
     if not config.get("auth.enabled", True):
         return True
-    token = request.cookies.get("agents_token", "")
-    return _valid_session(token)
+    return any(_valid_session(t) for t in _request_tokens(request))
 
 
 def require_auth(request: Request) -> None:
@@ -135,8 +150,10 @@ async def api_login(payload: Annotated[dict, Body()]):
 
 @app.post("/api/auth/logout")
 async def api_logout(request: Request):
-    token = request.cookies.get("agents_token", "")
-    _sessions.pop(token, None)
+    # 撤销与 _auth_ok 相同的 cookie-or-Bearer 凭据，避免 Bearer 客户端登出后会话仍有效
+    for token in _request_tokens(request):
+        if token:
+            _sessions.pop(token, None)
     _save_sessions()
     response = JSONResponse({"ok": True})
     response.delete_cookie("agents_token")
@@ -264,7 +281,8 @@ async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
 @app.post("/api/config/reload")
 async def api_reload_config(request: Request):
     require_auth(request)
-    return {"ok": True, "config": config.load(force=True)}
+    config.load(force=True)
+    return {"ok": True, "config": config.public_config()}
 
 
 # --------------------------------------------------------------------------- #

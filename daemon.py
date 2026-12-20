@@ -18,10 +18,16 @@ from pathlib import Path
 
 import config
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+
 BASE_DIR = Path(__file__).resolve().parent
 PID_FILE = BASE_DIR / ".daemon.pid"
 TOKEN_FILE = BASE_DIR / ".daemon_token"
 LOG_FILE = BASE_DIR / "daemon.log"
+LOCK_FILE = BASE_DIR / ".daemon.start.lock"
 
 START_TIMEOUT = 20.0
 
@@ -58,7 +64,8 @@ def ensure_token() -> str:
         return token
     token = secrets.token_urlsafe(32)
     try:
-        TOKEN_FILE.write_text(token, encoding="utf-8")
+        config._write_secret_file(TOKEN_FILE, token)
+        # 已经存在的旧文件也要收紧权限
         if os.name != "nt":
             os.chmod(TOKEN_FILE, 0o600)
     except OSError:
@@ -89,29 +96,64 @@ def port_open() -> bool:
         return False
 
 
-def is_running() -> bool:
+def daemon_pid_alive() -> bool:
+    """只按 PID 文件判断守护进程是否存活（不把第三方占用的端口算作守护进程）。"""
+
     pid = read_pid()
-    if pid is not None and _alive(pid):
+    return pid is not None and _alive(pid)
+
+
+def is_running() -> bool:
+    if daemon_pid_alive():
         return True
     # 兼容用 `python3 main.py` 前台启动、没有 PID 文件的情况
     return port_open()
 
 
+class _StartupLock:
+    """跨进程串行化启动，避免两个 start 同时写 PID_FILE 留下陈旧 PID。"""
+
+    def __enter__(self):
+        self._fh = None
+        if fcntl is not None:
+            self._fh = open(LOCK_FILE, "a+")
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *args):
+        if self._fh is not None:
+            try:
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                self._fh.close()
+
+
 def start(open_browser: bool = True) -> bool:
-    """在后台启动守护进程；已在运行则直接返回 False。"""
-    if is_running():
-        print("守护进程已在运行: " + http_url())
-        return False
+    """在后台启动守护进程；已在运行或端口被第三方占用时返回 False。"""
+    with _StartupLock():
+        if daemon_pid_alive():
+            print("守护进程已在运行: " + http_url())
+            return False
+        # 没有存活的守护进程但端口被占用：不能把它当成自己的守护进程，
+        # 也不能盲目 spawn 一个必然绑定失败的子进程。
+        if port_open():
+            print("守护进程未运行，但端口已被其它程序占用: " + http_url(), file=sys.stderr)
+            return False
+        return _start_locked(open_browser)
+
+
+def _start_locked(open_browser: bool) -> bool:
     ensure_token()
     env = os.environ.copy()
     env["AGENTS_NO_BROWSER"] = "1"       # 服务本身不开浏览器
     env["AGENTS_DAEMON"] = "1"           # 标记由守护进程管理器启动
     cmd = [sys.executable, str(BASE_DIR / "main.py"), "daemon", "--run"]
+    log_fh = LOG_FILE.open("a", encoding="utf-8")
     kwargs: dict = {
         "cwd": str(BASE_DIR),
         "env": env,
         "stdin": subprocess.DEVNULL,
-        "stdout": LOG_FILE.open("a", encoding="utf-8"),
+        "stdout": log_fh,
         "stderr": subprocess.STDOUT,
     }
     if os.name == "nt":  # pragma: no cover
@@ -119,7 +161,10 @@ def start(open_browser: bool = True) -> bool:
             getattr(subprocess, "DETACHED_PROCESS", 0)
     else:
         kwargs["start_new_session"] = True
-    proc = subprocess.Popen(cmd, **kwargs)
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    finally:
+        log_fh.close()
     PID_FILE.write_text(str(proc.pid), encoding="utf-8")
 
     deadline = time.time() + START_TIMEOUT
@@ -178,7 +223,7 @@ def status() -> int:
 
 def ensure_started() -> bool:
     """CLI/WebUI 连接前调用：没有守护进程就自动拉起一个。"""
-    if is_running():
+    if daemon_pid_alive():
         return False
     return start(open_browser=False)
 
