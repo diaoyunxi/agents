@@ -114,8 +114,12 @@
     if (op === 'auth_result') {
       this._authenticated = data.ok;
       if (data.ok) {
-        // 重连后发 resync
-        this._sendRaw({ op: 'resync', last_event_id: '' });
+        // 重连后发 resync：带上当前选中的会话 ID，空闲会话重连后也能订阅后续实时事件
+        var cid = '';
+        try {
+          cid = (typeof currentConvId !== 'undefined' && currentConvId) || '';
+        } catch (e) { cid = ''; }
+        this._sendRaw({ op: 'resync', last_event_id: '', conversation_id: cid });
       }
       this._emit('auth_result', data);
       return;
