@@ -223,7 +223,7 @@ async def api_get_config(request: Request):
 @app.put("/api/config")
 async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
     require_auth(request)
-    allowed_top = {"auth", "ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom"}
+    allowed_top = {"auth", "ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression"}
 
     server_patch = (payload or {}).get("server")
     if isinstance(server_patch, dict) and "workspace" in server_patch:
@@ -236,17 +236,28 @@ async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
             raise HTTPException(status_code=400, detail=f"工作区目录不存在：{target}")
         server_patch["workspace"] = raw
 
+    # providers / mcp_servers 以数组形式全量提交，需与 WS 的 config.put 保持同一语义
+    list_top = {"providers", "mcp_servers"}
+    for key in list_top:
+        if key not in (payload or {}):
+            continue
+        error = config.validate_list_update(key, payload[key])
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+
     def _mutate(cfg):
         for key, value in (payload or {}).items():
-            if key in allowed_top and isinstance(value, dict):
+            if key in list_top:
+                config.apply_list_update(cfg, key, value)
+            elif key in allowed_top and isinstance(value, dict):
                 # tool_toggles / custom 支持全量替换语义：前端可整体提交最新状态
                 if key in ("tool_toggles", "custom"):
                     cfg[key] = value
                 else:
                     cfg.setdefault(key, {}).update(value)
-            elif key == "providers":
-                cfg["providers"] = value
     config.update(_mutate)
+    if "mcp_servers" in (payload or {}):
+        await mcp_manager.reconcile(payload["mcp_servers"])
     return {"ok": True, "config": config.public_config()}
 
 

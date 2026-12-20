@@ -514,7 +514,7 @@ class OperationDispatcher:
     def _config_get(self, conn: "Connection", data: dict) -> dict:
         return config.public_config()
 
-    def _config_put(self, conn: "Connection", data: dict) -> dict:
+    async def _config_put(self, conn: "Connection", data: dict) -> dict:
         allowed_top = {"ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression"}
         payload = data or {}
 
@@ -529,17 +529,29 @@ class OperationDispatcher:
                 raise ValueError(f"工作区目录不存在：{target}")
             server_patch["workspace"] = raw
 
+        # providers / mcp_servers 是数组，前端按「全量替换」提交；
+        # 旧逻辑只接受 dict 顶层键，导致 MCP 服务器保存请求被静默丢弃。
+        list_top = {"providers", "mcp_servers"}
+        for key in list_top:
+            if key not in payload:
+                continue
+            error = config.validate_list_update(key, payload[key])
+            if error:
+                raise ValueError(error)
+
         def _mutate(cfg):
             for key, value in payload.items():
-                if key in allowed_top and isinstance(value, dict):
+                if key in list_top:
+                    config.apply_list_update(cfg, key, value)
+                elif key in allowed_top and isinstance(value, dict):
                     if key in ("tool_toggles", "custom"):
                         cfg[key] = value
                     else:
                         cfg.setdefault(key, {}).update(value)
-                elif key == "providers":
-                    cfg["providers"] = value
 
         config.update(_mutate)
+        if "mcp_servers" in payload:
+            await mcp_manager.reconcile(payload["mcp_servers"])
         # 广播配置变更
         asyncio.ensure_future(self._registry.broadcast({"op": "config.changed", "ts": int(time.time())}))
         return {"config": config.public_config()}

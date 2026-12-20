@@ -251,6 +251,84 @@ def set_value(path: str, value: Any) -> dict[str, Any]:
     return update(_mutate)
 
 
+# --------------------------------------------------------------------------- #
+# 数组类配置（providers / mcp_servers）的提交校验与合并
+# --------------------------------------------------------------------------- #
+
+_MASKED_HEADER = "***"
+
+
+def list_item_id(key: str, item: dict) -> str:
+    """与 mcp_manager._server_id / provider 的 id 语义保持一致。"""
+
+    if key == "mcp_servers":
+        return str(item.get("id") or "{0}::{1}".format(item.get("name", "mcp"), item.get("command", "")))
+    return str(item.get("id") or item.get("name") or "")
+
+
+def validate_list_update(key: str, value: Any) -> str:
+    """校验数组类配置提交；返回错误说明，空串表示通过。"""
+
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        return f"{key} 必须是对象数组"
+    if key != "mcp_servers":
+        return ""
+    seen: set[str] = set()
+    for item in value:
+        # public_config() 会对 headers 调 .keys()：非映射值会让后续配置读取全部失败
+        if not isinstance(item.get("headers", {}), dict):
+            return "mcp_servers[].headers 必须是对象"
+        if not isinstance(item.get("env", {}), dict):
+            return "mcp_servers[].env 必须是对象"
+        sid = list_item_id(key, item)
+        if sid in seen:
+            return f"MCP 服务器标识重复: {sid}"
+        seen.add(sid)
+    return ""
+
+
+def _restore_list_secrets(key: str, submitted: dict, stored: dict) -> dict:
+    """public_config() 会删除 env、把 headers 值替换为 ***、清空 provider api_key。
+
+    客户端把该视图整体回写时，用最新存储值补回这些字段，避免保存一次设置
+    就把所有已配置的凭据清掉。
+    """
+
+    item = dict(submitted)
+    if key == "mcp_servers":
+        if "env" not in item and isinstance(stored.get("env"), dict):
+            item["env"] = dict(stored["env"])
+        headers, stored_headers = item.get("headers"), stored.get("headers")
+        if isinstance(headers, dict) and isinstance(stored_headers, dict):
+            item["headers"] = {
+                k: (stored_headers[k] if v == _MASKED_HEADER and k in stored_headers else v)
+                for k, v in headers.items()
+            }
+    elif key == "providers":
+        if not item.get("api_key") and item.get("has_api_key") and stored.get("api_key"):
+            item["api_key"] = stored["api_key"]
+        item.pop("has_api_key", None)
+    return item
+
+
+def apply_list_update(cfg: dict, key: str, submitted: list) -> None:
+    """把提交的数组变更应用到 cfg 中的最新存储数组。
+
+    以提交项为权威集合（保证删除/停用生效），但按有效 ID 与最新存储项对齐，
+    补回被脱敏或未提交的字段，避免旧快照覆盖掉并发写入的最新凭据。
+    """
+
+    latest = cfg.get(key) or []
+    stored: dict[str, dict] = {}
+    for item in latest:
+        if isinstance(item, dict):
+            stored[list_item_id(key, item)] = item
+    cfg[key] = [
+        _restore_list_secrets(key, item, stored.get(list_item_id(key, item), {}))
+        for item in submitted
+    ]
+
+
 class WorkspaceError(Exception):
     """工作区不存在或路径不合法。"""
 
