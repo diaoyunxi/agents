@@ -108,11 +108,14 @@ jobs:
           mkdir -p ../dist
           # 失败时把末尾日志回传到 annotation，便于定位具体 recipe / 下载问题
           if ! buildozer -v android debug 2>&1 | tee /tmp/agents-buildozer.log; then
+            sed -i 's/\x1b\[[0-9;]*m//g' /tmp/agents-buildozer.log
             echo "::error::buildozer 构建失败（${ANDROID_ARCH}）"
-            grep -nEi '(^\[ERROR\]|error:|failed|exception|traceback|command failed|no such|not found|unavailable|unsupported|cannot|fatal|sdkmanager)' \
-              /tmp/agents-buildozer.log | tail -n 40 | sed 's/^/::error::/' || true
-            echo "::error::末尾 20 行："
-            tail -n 20 /tmp/agents-buildozer.log | sed 's/^/::error::/' || true
+            echo "::error::关键错误行："
+            grep -vE '\[DEBUG\]|\[INFO\]' /tmp/agents-buildozer.log \
+              | grep -nEi '(error|failed|exception|traceback|command failed|no such|not found|unavailable|unsupported|cannot|fatal)' \
+              | tail -n 25 | sed 's/^/::error::/' || true
+            echo "::error::末尾 15 行："
+            tail -n 15 /tmp/agents-buildozer.log | sed 's/^/::error::/' || true
             exit 1
           fi
           ls -lh bin/
