@@ -97,8 +97,13 @@ jobs:
             Assert-Exit 'get-pip.py'
             & $py -m pip --version
             Assert-Exit 'pip --version'
+            # embeddable 不含 setuptools；pywebview 的 proxy_tools 只有 sdist，
+            # 且 pip 的 build isolation 在 embeddable 上装不进构建后端，故先预装
+            # 构建工具再以 --no-build-isolation 安装依赖
+            & $py -m pip install --no-warn-script-location --no-cache-dir setuptools wheel
+            Assert-Exit '安装 setuptools / wheel'
             $pipLog = Join-Path $env:RUNNER_TEMP 'agents-pip.log'
-            & $py -m pip install --no-warn-script-location --no-cache-dir --disable-pip-version-check -r (Join-Path $env:GITHUB_WORKSPACE 'requirements.txt') 2>&1 | Tee-Object -FilePath $pipLog
+            & $py -m pip install --no-warn-script-location --no-cache-dir --no-build-isolation --disable-pip-version-check -r (Join-Path $env:GITHUB_WORKSPACE 'requirements.txt') 2>&1 | Tee-Object -FilePath $pipLog
             if ($LASTEXITCODE -ne 0) {
               $tail = (@(Get-Content -LiteralPath $pipLog -Tail 40) -join ' | ')
               throw "pip install -r requirements.txt 失败（exit $LASTEXITCODE）: $tail"
