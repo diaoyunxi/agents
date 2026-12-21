@@ -97,8 +97,12 @@ jobs:
             Assert-Exit 'get-pip.py'
             & $py -m pip --version
             Assert-Exit 'pip --version'
-            & $py -m pip install --no-warn-script-location --no-cache-dir --disable-pip-version-check -r (Join-Path $env:GITHUB_WORKSPACE 'requirements.txt')
-            Assert-Exit 'pip install -r requirements.txt'
+            $pipLog = Join-Path $env:RUNNER_TEMP 'agents-pip.log'
+            & $py -m pip install --no-warn-script-location --no-cache-dir --disable-pip-version-check -r (Join-Path $env:GITHUB_WORKSPACE 'requirements.txt') 2>&1 | Tee-Object -FilePath $pipLog
+            if ($LASTEXITCODE -ne 0) {
+              $tail = (@(Get-Content -LiteralPath $pipLog -Tail 40) -join ' | ')
+              throw "pip install -r requirements.txt 失败（exit $LASTEXITCODE）: $tail"
+            }
 
             # 4. 源码（不含 .git / CI 文件）
             # 用 -o 直接落盘，避免 PowerShell 管道把二进制 tar 当文本转发
