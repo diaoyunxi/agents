@@ -89,8 +89,11 @@ jobs:
           mkdir -p ../dist
           # 失败时把末尾日志回传到 annotation，便于定位具体 recipe / 下载问题
           if ! buildozer -v android debug 2>&1 | tee /tmp/agents-buildozer.log; then
-            echo "::error::buildozer 构建失败（${ANDROID_ARCH}），末尾日志："
-            tail -n 60 /tmp/agents-buildozer.log | sed 's/^/::error::/'
+            echo "::error::buildozer 构建失败（${ANDROID_ARCH}）"
+            grep -nEi '(^\[ERROR\]|error:|failed|exception|traceback|command failed|no such|not found|unavailable|unsupported|cannot|fatal|sdkmanager)' \
+              /tmp/agents-buildozer.log | tail -n 40 | sed 's/^/::error::/' || true
+            echo "::error::末尾 20 行："
+            tail -n 20 /tmp/agents-buildozer.log | sed 's/^/::error::/' || true
             exit 1
           fi
           ls -lh bin/
@@ -104,6 +107,14 @@ jobs:
           echo "产物: $out ($(stat -c%s "$out") bytes)"
           # 校验 APK 内确实带目标架构的原生库
           unzip -l "$out" | grep -E "lib/${ANDROID_ARCH}/|lib${ANDROID_ARCH}" | head -5 || true
+
+      - name: 上传构建日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buildozer-log-${{ matrix.arch }}
+          path: /tmp/agents-buildozer.log
+          if-no-files-found: ignore
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
