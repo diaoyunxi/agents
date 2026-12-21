@@ -46,64 +46,105 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $pyver = '3.12.9'
-          $embed = '${{ matrix.embed }}'
-          $pkg = Join-Path $env:RUNNER_TEMP 'agents-pkg'
-          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
-          if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
-          if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
-          New-Item -ItemType Directory -Force -Path $pkg, $dist | Out-Null
+          # 显式关闭原生命令 -> 终止错误的自动转换，统一由 Assert-Exit 判断，
+          # 这样失败时能把具体命令与退出码写进 annotation 而不是只留一条 exit 1
+          $PSNativeCommandUseErrorActionPreference = $false
 
-          # 1. 与 runner 同架构的 Python embeddable；sys.executable 指向包内 python.exe，
-          #    worker 子进程 / 内置窗口沿用现有 spawn 逻辑，无需改业务代码
-          $embedUrl = "https://www.python.org/ftp/python/$pyver/python-$pyver-embed-$embed.zip"
-          $embedZip = Join-Path $env:RUNNER_TEMP 'python-embed.zip'
-          Write-Host "下载 $embedUrl"
-          Invoke-WebRequest -Uri $embedUrl -OutFile $embedZip
-          Expand-Archive -Path $embedZip -DestinationPath (Join-Path $pkg 'python')
+          function Assert-Exit([string]$label) {
+            if ($LASTEXITCODE -ne 0) { throw "$label 失败（exit $LASTEXITCODE）" }
+          }
+          function Fetch([string]$url, [string]$out) {
+            Write-Host "下载 $url"
+            & curl.exe -fL --retry 4 --retry-delay 2 --connect-timeout 20 -o $out $url
+            Assert-Exit "下载 $url"
+            if (-not (Test-Path -LiteralPath $out) -or (Get-Item -LiteralPath $out).Length -eq 0) {
+              throw "下载结果为空: $url"
+            }
+          }
 
-          # 2. embeddable 默认隔离 site-packages，改 ._pth 启用 site 与依赖目录
-          $pth = Get-ChildItem (Join-Path $pkg 'python') -Filter 'python*._pth' | Select-Object -First 1
-          $lines = @(Get-Content $pth.FullName) -replace '^#import site', 'import site'
-          Set-Content -Path $pth.FullName -Value ($lines + 'Lib\site-packages') -Encoding ascii
-          $py = Join-Path $pkg 'python\python.exe'
+          try {
+            $pyver = '3.12.9'
+            $embed = '${{ matrix.embed }}'
+            $pkg = Join-Path $env:RUNNER_TEMP 'agents-pkg'
+            $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+            if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
+            if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+            New-Item -ItemType Directory -Force -Path $pkg, $dist | Out-Null
 
-          # 3. 在原生架构 runner 上装依赖，pip 取到的 wheel 与目标 CPU 一致
-          $getpip = Join-Path $env:RUNNER_TEMP 'get-pip.py'
-          Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getpip
-          & $py $getpip --no-warn-script-location
-          & $py -m pip install --no-warn-script-location -r (Join-Path $env:GITHUB_WORKSPACE 'requirements.txt')
+            # 1. 同架构 Python embeddable；包内 python.exe 作为 sys.executable，
+            #    worker 子进程 / 内置窗口沿用现有 spawn 逻辑，无需改业务代码
+            $embedUrl = "https://www.python.org/ftp/python/$pyver/python-$pyver-embed-$embed.zip"
+            $embedZip = Join-Path $env:RUNNER_TEMP 'python-embed.zip'
+            Fetch $embedUrl $embedZip
+            $pyDir = Join-Path $pkg 'python'
+            Expand-Archive -LiteralPath $embedZip -DestinationPath $pyDir -Force
+            $py = Join-Path $pyDir 'python.exe'
+            if (-not (Test-Path -LiteralPath $py)) { throw "embeddable 解压后缺少 python.exe" }
+            & $py --version
+            Assert-Exit 'python --version'
 
-          # 4. 源码（不含 .git / CI 文件）
-          # 用 -o 直接落盘，避免 PowerShell 管道把二进制 tar 当文本转发
-          $srcTar = Join-Path $env:RUNNER_TEMP 'agents-src.tar'
-          & git -C $env:GITHUB_WORKSPACE archive --format=tar -o $srcTar HEAD
-          & tar -xm -f $srcTar -C $pkg
-          Remove-Item -Recurse -Force (Join-Path $pkg '.github') -ErrorAction SilentlyContinue
+            # 2. 启用 site 并显式创建依赖目录（embeddable 默认隔离 site-packages）
+            $pth = @(Get-ChildItem -LiteralPath $pyDir -Filter 'python*._pth' | Select-Object -First 1)
+            if (-not $pth) { throw '未找到 python312._pth' }
+            $lines = @(Get-Content -LiteralPath $pth[0].FullName) -replace '^#import site', 'import site'
+            Set-Content -LiteralPath $pth[0].FullName -Value ($lines + 'Lib\site-packages') -Encoding ascii
+            New-Item -ItemType Directory -Force -Path (Join-Path $pyDir 'Lib\site-packages') | Out-Null
 
-          # 5. 启动脚本：解压目录可写，config.json / chat/ / 快照都落在包内
-          $launcher = @(
-            '@echo off',
-            '"%~dp0python\python.exe" "%~dp0main.py" %*'
-          )
-          Set-Content -Path (Join-Path $pkg 'agents.cmd') -Value $launcher -Encoding ascii
-          Set-Content -Path (Join-Path $pkg 'README-INSTALL.txt') -Encoding utf8 -Value @(
-            'Agents 免安装包',
-            '双击 agents.cmd 或在本目录执行 agents.cmd 启动服务。',
-            '首次启动会在终端打印初始账号与随机密码；服务端口就绪后打开内置轻量窗口。',
-            '如需无窗口运行：agents.cmd daemon start',
-            '配置文件与会话数据都保存在本目录，请勿放到需要管理员权限才能写入的位置。'
-          )
+            # 3. 引导 pip 并在原生架构 runner 上装依赖，wheel 与目标 CPU 一致
+            $getpip = Join-Path $env:RUNNER_TEMP 'get-pip.py'
+            Fetch 'https://bootstrap.pypa.io/get-pip.py' $getpip
+            & $py $getpip --no-warn-script-location
+            Assert-Exit 'get-pip.py'
+            & $py -m pip --version
+            Assert-Exit 'pip --version'
+            & $py -m pip install --no-warn-script-location --no-cache-dir --disable-pip-version-check -r (Join-Path $env:GITHUB_WORKSPACE 'requirements.txt')
+            Assert-Exit 'pip install -r requirements.txt'
 
-          # 6. 依赖冒烟检查
-          & $py -c "import fastapi, uvicorn, httpx, mcp, webview; print('deps ok')"
+            # 4. 源码（不含 .git / CI 文件）
+            # 用 -o 直接落盘，避免 PowerShell 管道把二进制 tar 当文本转发
+            $srcTar = Join-Path $env:RUNNER_TEMP 'agents-src.tar'
+            & git -C $env:GITHUB_WORKSPACE archive --format=tar -o $srcTar HEAD
+            Assert-Exit 'git archive'
+            & tar -xm -f $srcTar -C $pkg
+            Assert-Exit 'tar 解包'
+            Remove-Item -Recurse -Force (Join-Path $pkg '.github') -ErrorAction SilentlyContinue
 
-          # 7. 打包
-          $name = "agents-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}.zip"
-          $out = Join-Path $dist $name
-          $items = @(Get-ChildItem -LiteralPath $pkg -Force | ForEach-Object { $_.FullName })
-          Compress-Archive -LiteralPath $items -DestinationPath $out -CompressionLevel Optimal
-          Write-Host "产物: $out ($((Get-Item $out).Length) bytes)"
+            # 5. 启动脚本：解压目录可写，config.json / chat/ / 快照都落在包内
+            $launcher = @(
+              '@echo off',
+              '"%~dp0python\python.exe" "%~dp0main.py" %*'
+            )
+            Set-Content -LiteralPath (Join-Path $pkg 'agents.cmd') -Value $launcher -Encoding ascii
+            Set-Content -LiteralPath (Join-Path $pkg 'README-INSTALL.txt') -Encoding utf8 -Value @(
+              'Agents 免安装包',
+              '双击 agents.cmd 或在本目录执行 agents.cmd 启动服务。',
+              '首次启动会在终端打印初始账号与随机密码；服务端口就绪后打开内置轻量窗口。',
+              '如需无窗口运行：agents.cmd daemon start',
+              '配置文件与会话数据都保存在本目录，请勿放到需要管理员权限才能写入的位置。'
+            )
+
+            # 6. 核心依赖冒烟；内置窗口是可选降级能力，无桌面 runner 上导入失败只警告
+            & $py -c "import fastapi, uvicorn, httpx, mcp, yaml, PIL; print('deps ok')"
+            Assert-Exit '核心依赖冒烟'
+            & $py -c "import webview; print('webview ok')"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host '::warning::webview 在无桌面 runner 上导入失败，仅影响内置窗口（程序会降级为打印地址）'
+            }
+
+            # 7. 打包
+            $name = "agents-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}.zip"
+            $out = Join-Path $dist $name
+            $items = @(Get-ChildItem -LiteralPath $pkg -Force | ForEach-Object { $_.FullName })
+            if (-not $items.Count) { throw '待打包目录为空' }
+            Compress-Archive -LiteralPath $items -DestinationPath $out -CompressionLevel Optimal
+            if (-not (Test-Path -LiteralPath $out)) { throw 'Compress-Archive 未产出 zip' }
+            Write-Host "产物: $out ($((Get-Item $out).Length) bytes)"
+          }
+          catch {
+            Write-Host "::error::组装便携包失败: $($_.Exception.Message)"
+            Write-Host "::error::位置: $($_.InvocationInfo.PositionMessage)"
+            exit 1
+          }
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
