@@ -37,3 +37,10 @@ worker_logs/
 
 # 实时桌面模式轨迹日志（运行时产生）
 .gui_runtime/
+
+# Android APK 打包（buildozer/p4a 运行时产物）
+android/app/
+android/.buildozer/
+android/bin/
+android/dist/
+.buildozer/

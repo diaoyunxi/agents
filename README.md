@@ -56,6 +56,13 @@
 - [tools/web_search/tools.md](tools/web_search/tools.md)
 - [tools/write_to_file/tools.md](tools/write_to_file/tools.md)
 
+## 打包与 CI
+
+- `linux-deb.yml`：Linux DEB，amd64 / arm64
+- `windows.yml`：Windows 免安装 zip，amd64 / arm64
+- `android-apk.yml`：Android ARM APK，arm64-v8a / armeabi-v7a（见 [doc/17](doc/17-安卓ARM-APK打包.md)）
+- `ci.yml`：单元测试
+
 ## 实时桌面模式
 
 对话页可打开的全双工「看/说/做」模式（默认关闭）：持续屏幕/音频上行与动作下行重叠、双通道抢占、唯一权限闸与字段级状态黑板。装配规则在 `spec/` 契约目录，代码只读契约；真机采集与执行器作为适配器接入，空实现也能跑 conformance。详见 [doc/16-实时桌面模式.md](doc/16-实时桌面模式.md) 与 [验收报告](doc/gui-conformance-report.json)。

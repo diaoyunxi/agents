@@ -1,0 +1,39 @@
+[app]
+title = Agents
+package.name = agents
+package.domain = org.agents
+
+# p4a webview bootstrap 的私有目录：由 android/prepare.py 在构建前组装，
+# 内含 main.py 入口、完整项目源码与默认 config.json（见 .gitignore）。
+source.dir = app
+source.include_exts = py,pyi,html,js,css,json,yaml,md,png,jpg,svg,txt,ico,woff2
+source.exclude_dirs = .git,.github,__pycache__,tests,.buildozer,bin,dist,worker_logs,.worker_state,.gui_runtime,chat,spec/fixtures
+
+version = 0.1
+
+# 只声明 Android 上能交叉编译/纯 Python 的依赖；桌面专属依赖不进 APK。
+# p4a 稳定版自带 pydantic-core / httpx recipe；其余为纯 Python 包自动安装。
+requirements = python3,uvicorn,fastapi,starlette,pydantic,pydantic-core,httpx,pyyaml,python-multipart,websockets,prompt_toolkit,setuptools
+
+orientation = portrait
+fullscreen = 0
+
+android.permissions = INTERNET,ACCESS_NETWORK_STATE,WAKE_LOCK
+android.api = 35
+android.minapi = 21
+android.ndk_api = 21
+android.archs = arm64-v8a
+android.accept_sdk_license = True
+android.allow_backup = True
+android.release_artifact = apk
+android.debug_artifact = apk
+
+# WebView + Python Web 服务器形态：不引入 SDL2 / Kivy 原生图形栈。
+p4a.bootstrap = webview
+# WebView 加载的本地服务端口，必须与 main.py 里 uvicorn 的端口一致。
+p4a.extra_args = --port=6573
+
+[buildozer]
+log_level = 2
+warn_on_root = 1
+bin_dir = bin

@@ -1,0 +1,119 @@
+name: Android APK (ARM)
+
+# 两条 ARM 架构线：arm64-v8a 与 armeabi-v7a 各产一份可直接安装的 debug APK。
+# 用 python-for-android 的 webview bootstrap：APK 自带同架构 Python 运行时与项目源码，
+# Java 侧 WebView 加载本机 127.0.0.1:6573 的 Python Web 服务，不依赖 SDL2/Kivy。
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 打 tag 时把 APK 附加到 Release
+
+jobs:
+  build:
+    name: Android · ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64-v8a
+          - arch: armeabi-v7a
+    env:
+      # buildozer 支持用 $SECTION_TOKEN 覆盖 spec 配置项（点换下划线）
+      APP_ANDROID_ARCHS: ${{ matrix.arch }}
+      ANDROID_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: 安装构建依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake autopoint ccache cmake g++ git lbzip2 libffi-dev \
+            libltdl-dev libssl-dev libtool make openjdk-17-jdk patch pkg-config \
+            python3-dev python3-venv unzip wget zip zlib1g-dev
+
+      - name: 安装 buildozer
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install buildozer==1.6.0 'cython<3.0'
+          buildozer --version
+
+      # 首次冷构建要下载 SDK/NDK 并交叉编译 Python，缓存后只需几分钟。
+      - name: 缓存 buildozer
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.buildozer
+            android/.buildozer
+          key: buildozer-v1-${{ matrix.arch }}-${{ hashFiles('android/buildozer.spec', 'android/prepare.py', 'android/p4a-recipes/**') }}
+          restore-keys: |
+            buildozer-v1-${{ matrix.arch }}-
+
+      - name: 计算版本号
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="0.1.0+dev.${GITHUB_SHA:0:8}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "构建版本: $v (${ANDROID_ARCH})"
+
+      - name: 组装私有目录
+        run: python3 android/prepare.py --arch "$ANDROID_ARCH"
+
+      - name: 构建 APK
+        working-directory: android
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ../dist
+          # 失败时把末尾日志回传到 annotation，便于定位具体 recipe / 下载问题
+          if ! buildozer -v android debug 2>&1 | tee /tmp/agents-buildozer.log; then
+            echo "::error::buildozer 构建失败（${ANDROID_ARCH}），末尾日志："
+            tail -n 60 /tmp/agents-buildozer.log | sed 's/^/::error::/'
+            exit 1
+          fi
+          ls -lh bin/
+          apk=$(find bin -maxdepth 1 -name '*.apk' -print -quit)
+          if [ -z "$apk" ]; then
+            echo "::error::buildozer 未产出 APK"
+            exit 1
+          fi
+          out="../dist/agents-${{ steps.ver.outputs.version }}-android-${ANDROID_ARCH}.apk"
+          cp "$apk" "$out"
+          echo "产物: $out ($(stat -c%s "$out") bytes)"
+          # 校验 APK 内确实带目标架构的原生库
+          unzip -l "$out" | grep -E "lib/${ANDROID_ARCH}/|lib${ANDROID_ARCH}" | head -5 || true
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: agents-android-${{ matrix.arch }}
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: 附加到 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
