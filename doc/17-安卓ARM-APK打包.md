@@ -38,8 +38,11 @@ hash 缓存；首次冷构建需下载 SDK/NDK 并交叉编译 Python（约 20�
 
 ## Android 上的边界（已知限制）
 
-APK 的 requirements 是**精简依赖集**（`python3,uvicorn,fastapi,starlette,pydantic,
-pydantic-core,httpx,pyyaml,python-multipart,websockets,prompt_toolkit,setuptools`），
+APK 的 requirements 是**精简依赖集**（`python3,uvicorn,fastapi==0.115.0,
+pydantic==1.10.19,starlette,httpx,pyyaml,python-multipart,websockets,
+prompt_toolkit,setuptools`）；因 `pydantic-core` 的 Rust 扩展在 32 位 ARM 上
+无法可靠获取/编译，Android 侧固定为 pydantic v1 纯 Python 组合，桌面依赖不受影响。
+`p4a.extra_args` 另加 `--skip-prebuilt`，跳过 Android 平台 wheel 探测。
 只列 Android 上能交叉编译或纯 Python 的包。因此：
 
 - 桌面专属能力不进 APK：`pywebview` 内置窗口、`comtypes` / `computer_use` Windows UIA、
@@ -49,7 +52,11 @@ pydantic-core,httpx,pyyaml,python-multipart,websockets,prompt_toolkit,setuptools
   **回退到诊断页**（最小 ASGI 应用，显示 traceback），避免 WebView 白屏。
   日志可用 `adb logcat -s python:D` 查看。
 - 产物是 **debug 签名** APK，可直接 `adb install -r`；上架需自行做 release 签名与 AAB。
-- 首次构建失败时，CI 会把 buildozer 末尾 60 行写进 annotation，便于定位具体 recipe 或下载问题。
+- 首次构建失败时，CI 会把关键错误行与末尾日志写进 annotation，并上传
+  `buildozer-log-<arch>` 完整日志，便于定位具体 recipe 或下载问题。
+- `buildozer 1.6.0` 自带的旧 cmdline-tools 在 JDK 17 下装不了 build-tools
+  （表现为 `Aidl not found`），CI 改用 runner 自带的新版 SDK 并补
+  `tools/bin/sdkmanager` 软链；`android.sdk_path` 由 `APP_ANDROID_SDK_PATH` 覆盖。
 
 ## 用法
 

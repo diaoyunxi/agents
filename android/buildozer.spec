@@ -12,8 +12,9 @@ source.exclude_dirs = .git,.github,__pycache__,tests,.buildozer,bin,dist,worker_
 version = 0.1
 
 # 只声明 Android 上能交叉编译/纯 Python 的依赖；桌面专属依赖不进 APK。
-# p4a 稳定版自带 pydantic-core / httpx recipe；其余为纯 Python 包自动安装。
-requirements = python3,uvicorn,fastapi,starlette,pydantic,pydantic-core,httpx,pyyaml,python-multipart,websockets,prompt_toolkit,setuptools
+# pydantic-core 是 Rust 扩展，在 32 位 ARM 上无法可靠获取/编译，
+# 因此固定为 FastAPI + pydantic v1 纯 Python 组合（Android 侧专有，不改桌面依赖）。
+requirements = python3,uvicorn,fastapi==0.115.0,pydantic==1.10.19,starlette,httpx,pyyaml,python-multipart,websockets,prompt_toolkit,setuptools
 
 orientation = portrait
 fullscreen = 0
@@ -36,7 +37,8 @@ android.debug_artifact = apk
 # WebView + Python Web 服务器形态：不引入 SDL2 / Kivy 原生图形栈。
 p4a.bootstrap = webview
 # WebView 加载的本地服务端口，必须与 main.py 里 uvicorn 的端口一致。
-p4a.extra_args = --port=6573
+# --skip-prebuilt：不探测 Android 平台 wheel，避免 32 位 ARM 上 prebuilt 误判
+p4a.extra_args = --port=6573 --skip-prebuilt
 
 [buildozer]
 log_level = 2
