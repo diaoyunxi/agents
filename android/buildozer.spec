@@ -24,6 +24,11 @@ android.minapi = 21
 android.ndk_api = 21
 android.archs = arm64-v8a
 android.accept_sdk_license = True
+# CI 用 APP_ANDROID_SDK_PATH 指向 runner 自带的新版 cmdline-tools SDK；
+# buildozer 默认下载的老版 cmdline-tools (6514223) 在 JDK 17 下装不了 build-tools。
+android.sdk_path =
+# 所需 SDK 组件由 CI 预先装好，跳过 buildozer 自己的 sdkmanager 更新。
+android.skip_update = True
 android.allow_backup = True
 android.release_artifact = apk
 android.debug_artifact = apk

@@ -55,6 +55,25 @@ jobs:
           python -m pip install buildozer==1.6.0 'cython<3.0'
           buildozer --version
 
+      # buildozer 1.6.0 自带的 cmdline-tools 6514223 在 JDK 17 下无法安装
+      # build-tools（表现为 "Aidl not found"）。改用 runner 自带的新版 SDK，
+      # 并按 buildozer 期望的路径补一个 tools/bin/sdkmanager 软链。
+      - name: 准备 Android SDK
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "使用 SDK: $SDK"
+          ls "$SDK"
+          mkdir -p "$SDK/tools/bin"
+          if [ ! -e "$SDK/tools/bin/sdkmanager" ]; then
+            ln -s "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK/tools/bin/sdkmanager"
+          fi
+          yes | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
+          "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" \
+            "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "APP_ANDROID_SDK_PATH=$SDK" >> "$GITHUB_ENV"
+          echo "已安装 build-tools:"; ls "$SDK/build-tools"
+
       # 首次冷构建要下载 SDK/NDK 并交叉编译 Python，缓存后只需几分钟。
       - name: 缓存 buildozer
         uses: actions/cache@v4
@@ -62,9 +81,9 @@ jobs:
           path: |
             ~/.buildozer
             android/.buildozer
-          key: buildozer-v1-${{ matrix.arch }}-${{ hashFiles('android/buildozer.spec', 'android/prepare.py', 'android/p4a-recipes/**') }}
+          key: buildozer-v2-${{ matrix.arch }}
           restore-keys: |
-            buildozer-v1-${{ matrix.arch }}-
+            buildozer-v2-${{ matrix.arch }}-
 
       - name: 计算版本号
         id: ver
