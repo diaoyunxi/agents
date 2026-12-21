@@ -1,0 +1,18 @@
+slot: screen_upstream
+loop: fast
+adapter: gui_runtime.adapters.mock:NullScreenStream
+provides: [screen_frames]
+requires: []
+constraints:
+  modalities: [video]
+  languages: []
+  coordinate_space: pixels
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 空实现不产生真实帧，仅用于装配自检与降级演练
+  - 未提供连续流能力，不得装配到需要连续流的槽
+eval_evidence: []

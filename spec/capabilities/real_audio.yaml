@@ -1,0 +1,19 @@
+slot: audio_upstream
+loop: fast
+adapter: gui_runtime.adapters.real:RealAudioStream
+provides: [audio_chunks]
+requires: []
+constraints:
+  modalities: [audio]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: true
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 采集端需用户显式授权麦克风，浏览器只提供原始分片
+  - 声学 VAD 只给「有语音」事件，话轮结束由话轮结束事件与状态机共同推进
+  - 听见静音就调用模型是明确禁止的路径
+eval_evidence: []

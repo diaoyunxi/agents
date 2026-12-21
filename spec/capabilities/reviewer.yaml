@@ -1,0 +1,18 @@
+slot: reviewer
+loop: slow
+adapter: gui_runtime.adapters.mock:NullReviewer
+provides: [branch_evidence]
+requires: [execution_graph]
+constraints:
+  modalities: [text]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 隔离不是充分条件，必须有分支条件独立证据核对
+  - 审查结果只做旁路观察者，不接管主干链路
+eval_evidence: []

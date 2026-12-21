@@ -1,0 +1,25 @@
+schema_version: 1
+
+# 只声明轨迹日志格式与评测集隔离规则；不定义训练配方、训练入口或数据集。
+trajectory_log:
+  path: .gui_runtime/trajectories
+  format: jsonl
+  fields:
+    - frame_ts
+    - audio_ts
+    - action_ts
+    - frame_ref
+    - action
+    - ts_ref
+    - gate_decision
+    - evidence
+    - final_result
+    - instruction_version
+    - task_id
+  shared_by_all_slots: true
+  offline_reflux_only: true
+
+isolation:
+  train_eval: strict
+  rule: eval_set_ids_must_not_appear_in_train
+  declared_by: this_contract

@@ -30,6 +30,7 @@ import skill_loader
 import skill_selector
 from common import ChangeCollector, read_text, relative, resolve_path
 from tools import loader as tool_loader
+from gui_runtime.bridge import GUIBridge
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -407,6 +408,11 @@ def _needs_fallback_seed(cfg: dict) -> bool:
     )
 
 
+def gui_enabled() -> bool:
+    """实时桌面模式的功能开关（默认关闭），由配置体系提供。"""
+    return bool(config.get("gui_runtime.enabled", False))
+
+
 class OperationDispatcher:
     """处理前端通过 WS 发来的操作帧。"""
 
@@ -516,7 +522,7 @@ class OperationDispatcher:
         return config.public_config()
 
     async def _config_put(self, conn: "Connection", data: dict) -> dict:
-        allowed_top = {"ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression"}
+        allowed_top = {"ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression", "gui_runtime"}
         payload = data or {}
 
         server_patch = payload.get("server")
@@ -1261,6 +1267,83 @@ class OperationDispatcher:
         conversation_store.delete(cid)
         return {}
 
+    # ---- 实时桌面模式（共用 WS/认证，状态与对话链路隔离） ----
+    def _gui_bridge(self) -> "GUIBridge":
+        if not gui_enabled():
+            raise ValueError("实时桌面模式未启用，请先在设置中开启")
+        bridge = get_gui_bridge()
+        if bridge is None:
+            raise ValueError("运行时桥未就绪")
+        return bridge
+
+    def _gui_start(self, conn: "Connection", data: dict) -> dict:
+        cid = str(data.get("conversation_id") or "")
+        if not cid:
+            raise ValueError("缺少 conversation_id")
+        return self._gui_bridge().start(cid, profile=str(data.get("profile") or "real"),
+                                       goal=str(data.get("goal") or ""))
+
+    def _gui_stop(self, conn: "Connection", data: dict) -> dict:
+        return self._gui_bridge().stop(str(data.get("conversation_id") or ""))
+
+    def _gui_status(self, conn: "Connection", data: dict) -> dict:
+        bid = str(data.get("conversation_id") or "")
+        bridge = get_gui_bridge()
+        if bridge is None:
+            return {"active": False}
+        return bridge.status(bid)
+
+    def _gui_action(self, conn: "Connection", data: dict) -> dict:
+        cid = str(data.get("conversation_id") or "")
+        action = data.get("action")
+        if not cid or not isinstance(action, dict):
+            raise ValueError("缺少 conversation_id 或 action")
+        return self._gui_bridge().action(cid, action)
+
+    def _gui_answer(self, conn: "Connection", data: dict) -> dict:
+        return self._gui_bridge().answer(str(data.get("conversation_id") or ""),
+                                         bool(data.get("allow")))
+
+    def _gui_barge(self, conn: "Connection", data: dict) -> dict:
+        return self._gui_bridge().barge(str(data.get("conversation_id") or ""),
+                                        str(data.get("channel") or "acoustic"))
+
+    def _gui_finish(self, conn: "Connection", data: dict) -> dict:
+        ind = data.get("independent")
+        return self._gui_bridge().finish(str(data.get("conversation_id") or ""),
+                                        ind if isinstance(ind, dict) else None)
+
+    async def _gui_model(self, conn: "Connection", data: dict) -> dict:
+        """共用主程序 provider / ai_client 链路产出结构化动作块，不绑定具体模型。"""
+        import re
+        bridge = self._gui_bridge()
+        cid = str(data.get("conversation_id") or "")
+        if not cid:
+            raise ValueError("缺少 conversation_id")
+        provider, model = ai_client._resolve_active_provider_model()
+        if not provider or not model:
+            raise ValueError("未配置可用的 AI 提供商")
+        phases = bridge.contracts.protocol["action_space"]["phases"]
+        types = bridge.contracts.protocol["action_space"]["types"]
+        instruction = ("只输出 JSON 对象，形如 {\"action_blocks\":[...]}；"
+                       "每个动作含 phase/type/x/y/text/keys，取值必须来自给定集合："
+                       f"phase={phases}，type={types}。不要输出其它文字。")
+        messages = [{"role": "system", "content": instruction},
+                    {"role": "user", "content": str(data.get("goal") or data.get("text") or "")[:4000]}]
+        text, _thinking, _calls = await ai_client.chat(provider, model, messages,
+                                                       max_tokens_override=512)
+        blocks: list[dict] = []
+        try:
+            m = re.search(r"\{[\s\S]*\}", text or "")
+            parsed = json.loads(m.group(0)) if m else {}
+            raw = parsed.get("action_blocks") or []
+            blocks = [b for b in raw if isinstance(b, dict)
+                      and b.get("phase") in phases and b.get("type") in types]
+        except (ValueError, TypeError, AttributeError):
+            blocks = []
+        bridge.push_model_blocks(cid, blocks)
+        return {"blocks": len(blocks), "degraded": not blocks}
+
     def _health(self, conn: "Connection", data: dict) -> dict:
         return {"ok": True, "tools": len(tool_loader.registry()),
                 "workspace": str(config.workspace_dir())}
@@ -1399,6 +1482,14 @@ class OperationDispatcher:
             "conversations.create": self._conversations_create,
             "conversations.update": self._conversations_update,
             "conversations.delete": self._conversations_delete,
+            "gui.start": self._gui_start,
+            "gui.stop": self._gui_stop,
+            "gui.status": self._gui_status,
+            "gui.action": self._gui_action,
+            "gui.answer": self._gui_answer,
+            "gui.barge": self._gui_barge,
+            "gui.finish": self._gui_finish,
+            "gui.model": self._gui_model,
             "health": self._health,
             "update.status": self._update_status,
             "update.result": self._update_result,
@@ -1539,6 +1630,17 @@ async def handle_connection(websocket: WebSocket,
                 await conn.send_json({"op": "reconnect", **replay})
                 continue
 
+            # 高频上行流（屏幕帧 / 音频分片 / 结构化界面信息）：统一时间戳，
+            # 与 Action 下行全双工重叠，不走 ack 语义
+            if op in ("gui.frame", "gui.audio", "gui.ui"):
+                bridge = get_gui_bridge()
+                if bridge and gui_enabled():
+                    cid = str(frame.get("conversation_id") or "")
+                    if cid and hasattr(conn, "subscriptions") and cid in conn.subscriptions:
+                        kind = {"gui.frame": "frame", "gui.audio": "audio", "gui.ui": "ui"}[op]
+                        bridge.ingest(cid, kind, frame.get("data", {}) or {})
+                continue
+
             if dispatcher:
                 await dispatcher.dispatch(conn, op, frame.get("data", {}) or {}, msg_id)
 
@@ -1564,18 +1666,20 @@ _registry: ConnectionRegistry | None = None
 _task_manager: ChatTaskManager | None = None
 _dispatcher: OperationDispatcher | None = None
 _supervisor = None
+_gui_bridge: GUIBridge | None = None
 
 
 def init(auth_checker: Callable[[str], bool],
          logout_handler: Callable[[], None],
          supervisor=None) -> tuple[ConnectionRegistry, ChatTaskManager, OperationDispatcher]:
     """初始化模块级单例（由 app.py 在 startup 时调用）。"""
-    global _registry, _task_manager, _dispatcher, _supervisor
+    global _registry, _task_manager, _dispatcher, _supervisor, _gui_bridge
     _supervisor = supervisor
     _registry = ConnectionRegistry()
     _task_manager = ChatTaskManager(_registry, supervisor)
     _dispatcher = OperationDispatcher(_registry, _task_manager)
     _dispatcher._HANDLERS = _dispatcher._build_handlers()
+    _gui_bridge = GUIBridge(_registry, BASE_DIR)
     if supervisor is not None:
         _task_manager.set_supervisor(supervisor)
     return _registry, _task_manager, _dispatcher
@@ -1595,6 +1699,10 @@ def get_dispatcher() -> OperationDispatcher | None:
 
 def get_supervisor():
     return _supervisor
+
+
+def get_gui_bridge() -> GUIBridge | None:
+    return _gui_bridge
 
 
 def create_ws_endpoint():

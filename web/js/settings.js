@@ -42,6 +42,7 @@ function paintAll() {
   paintVault();
   paintParams();
   paintCompression();
+  paintGuiMode();
   paintSudo();
   paintSys();
 }
@@ -400,6 +401,25 @@ document.getElementById('saveCompression').onclick = async function () {
     } });
     await reload();
     markSaved('上下文压缩设置已保存（后端已热加载）');
+    toast('已保存并立即生效', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+};
+
+/* ---------- 实时桌面模式（一个功能的配置） ---------- */
+function paintGuiMode() {
+  const g = cfg.gui_runtime || { enabled: false, profile: 'real' };
+  document.getElementById('gEnabled').value = g.enabled ? '1' : '0';
+  document.getElementById('gProfile').value = g.profile || 'real';
+}
+
+document.getElementById('saveGuiMode').onclick = async function () {
+  try {
+    await ws.call('config.put', { gui_runtime: {
+      enabled: document.getElementById('gEnabled').value === '1',
+      profile: document.getElementById('gProfile').value
+    } });
+    await reload();
+    markSaved('实时桌面模式设置已保存');
     toast('已保存并立即生效', 'ok');
   } catch (err) { toast(err.message, 'err'); }
 };

@@ -15,6 +15,7 @@
   <select id="modelSel" style="width:220px" title="模型"></select>
   <button class="ghost" id="reloadModels" title="重新获取模型列表">刷新</button>
   <span class="hint" id="status"></span>
+  <button class="ghost" id="guiModeBtn" title="实时桌面模式（全双工看/说/做）">实时桌面</button>
   <button class="quiet" id="togglePanel">文件变更 <span class="badge" id="changeCount">0</span></button>
   <a class="hint" href="/settings">设置</a>
   <button class="ghost" id="logout">退出</button>
@@ -93,9 +94,27 @@
   </aside>
 </div>
 
+<aside class="gui-panel" id="guiPanel" style="display:none">
+  <div class="gui-head">
+    <span class="grow">实时桌面</span>
+    <button class="ghost" id="guiBarge">插话</button>
+    <button class="danger" id="guiStop">停止</button>
+    <button class="ghost" id="guiClose">关闭</button>
+  </div>
+  <video id="guiVideo" autoplay muted playsinline></video>
+  <div class="gui-controls">
+    <input id="guiGoal" placeholder="目标描述（交给主干生成结构化动作块）">
+    <button class="primary" id="guiRun">执行一步</button>
+  </div>
+  <div id="guiAsk" class="gui-ask" style="display:none"></div>
+  <div id="guiLog" class="gui-log"></div>
+  <div class="hint">屏幕与麦克风需浏览器授权；鼠标移动、Esc、停止键随时抢占。此面板事件不写入对话记录。</div>
+</aside>
+
 <script src="/static/js/common.js"></script>
 <script src="/static/js/ws.js"></script>
 <script src="/static/js/chat.js"></script>
+<script src="/static/js/gui_mode.js"></script>
 </body>
 </html>
 

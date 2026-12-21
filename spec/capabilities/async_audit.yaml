@@ -1,0 +1,18 @@
+slot: async_audit
+loop: offline
+adapter: gui_runtime.adapters.mock:NullAsyncAudit
+provides: [trajectory_audit]
+requires: [trajectory_log]
+constraints:
+  modalities: [text]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 异步轨迹审计与同步提交前证据是两个独立槽
+  - 每步实时反馈不得进入关键回路
+eval_evidence: []

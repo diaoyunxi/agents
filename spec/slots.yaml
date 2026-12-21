@@ -1,0 +1,102 @@
+schema_version: 1
+
+# 槽位注册表：回路归属 / 能力标签 / 适配器入口 / 状态。
+# 核心代码只认这里声明的槽与能力标签，不认任何实现名。
+# status: available | degraded | absent
+slots:
+  - slot: screen_upstream
+    loop: fast
+    provides: [screen_frames]
+    adapter: gui_runtime.adapters.mock:NullScreenStream
+    status: available
+    real_adapter: gui_runtime.adapters.real:RealScreenStream
+    requires_continuous_stream: true
+  - slot: audio_upstream
+    loop: fast
+    provides: [audio_chunks]
+    adapter: gui_runtime.adapters.mock:NullAudioStream
+    status: available
+    real_adapter: gui_runtime.adapters.real:RealAudioStream
+    requires_continuous_stream: true
+  - slot: tokenize
+    loop: fast
+    provides: [structured_tokens]
+    requires: [screen_frames, audio_chunks]
+    adapter: gui_runtime.adapters.mock:NullTokenizer
+    status: available
+    real_adapter: gui_runtime.adapters.real:RealTokenizer
+    requires_continuous_stream: true
+  - slot: backbone
+    loop: fast
+    provides: [action_blocks]
+    requires: [structured_tokens]
+    adapter: gui_runtime.adapters.mock:NullBackbone
+    status: available
+    real_adapter: gui_runtime.adapters.real:RealBackbone
+    requires_continuous_stream: true
+  - slot: fast_gate
+    loop: fast
+    provides: [gate_decision]
+    requires: [action_blocks]
+    adapter: gui_runtime.adapters.mock:NullGateAdapter
+    status: available
+    requires_continuous_stream: false
+  - slot: grounding
+    loop: fast
+    provides: [grounding_evidence]
+    requires: [screen_frames]
+    adapter: gui_runtime.adapters.mock:NullGrounding
+    status: available
+    requires_continuous_stream: false
+    async_bypass: true
+  - slot: executor
+    loop: fast
+    provides: [execution_report]
+    requires: [gate_decision]
+    adapter: gui_runtime.adapters.mock:NullExecutor
+    status: available
+    real_adapter: gui_runtime.adapters.real:RealExecutor
+    requires_continuous_stream: false
+  - slot: tts
+    loop: fast
+    provides: [speech_stream]
+    requires: [gate_decision]
+    adapter: gui_runtime.adapters.mock:NullTTS
+    status: available
+    real_adapter: gui_runtime.adapters.real:RealTTS
+    requires_continuous_stream: true
+  - slot: overlay
+    loop: fast
+    provides: [teaching_overlay]
+    requires: []
+    adapter: gui_runtime.adapters.mock:NullOverlay
+    status: available
+    requires_continuous_stream: false
+  - slot: sync_evidence
+    loop: fast
+    provides: [precommit_evidence]
+    requires: [grounding_evidence]
+    adapter: gui_runtime.adapters.mock:NullSyncEvidence
+    status: available
+    requires_continuous_stream: false
+  - slot: planner
+    loop: slow
+    provides: [execution_graph]
+    requires: [structured_tokens]
+    adapter: gui_runtime.adapters.mock:NullPlanner
+    status: available
+    requires_continuous_stream: false
+  - slot: reviewer
+    loop: slow
+    provides: [branch_evidence]
+    requires: [execution_graph]
+    adapter: gui_runtime.adapters.mock:NullReviewer
+    status: available
+    requires_continuous_stream: false
+  - slot: async_audit
+    loop: offline
+    provides: [trajectory_audit]
+    requires: [trajectory_log]
+    adapter: gui_runtime.adapters.mock:NullAsyncAudit
+    status: available
+    requires_continuous_stream: false

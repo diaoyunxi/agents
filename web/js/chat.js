@@ -890,6 +890,7 @@ async function attachRunningConversation(id, replayed) {
 
 // 监听 chat_event（后端 agent_runtime 推的事件流）
 function onChatEvent(ev) {
+  if (ev.event === 'gui_event') return;   // 实时桌面模式事件由 gui_mode.js 独立处理
   if (!ev.conversation_id || ev.conversation_id !== currentConvId) return;
   // 重连后页面可能还没有当前回复块（会话原本空闲），此时也要接住实时事件，
   // 否则快照到 attach 之间、或其它标签页刚启动的事件会被丢弃。

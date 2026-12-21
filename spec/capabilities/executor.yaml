@@ -1,0 +1,18 @@
+slot: executor
+loop: fast
+adapter: gui_runtime.adapters.mock:NullExecutor
+provides: [execution_report]
+requires: [gate_decision]
+constraints:
+  modalities: [action]
+  languages: []
+  coordinate_space: normalized_1000
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 空实现不投递真实输入，仅回报结构化执行报告
+  - 无权限闸放行不得执行任何动作（含降级路径）
+eval_evidence: []

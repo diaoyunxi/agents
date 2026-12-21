@@ -1,0 +1,213 @@
+[
+  {
+    "id": "f01",
+    "image": "f01.png",
+    "width": 1920,
+    "height": 1080,
+    "label_language": "zh",
+    "coordinate_space": "normalized_1000",
+    "transform": null,
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 350.0,
+      "x1": 579.6875,
+      "y1": 519.4444444444445
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f02",
+    "image": "f02.png",
+    "width": 1280,
+    "height": 720,
+    "label_language": "en",
+    "coordinate_space": "normalized_1000",
+    "transform": null,
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 348.6111111111111,
+      "x1": 579.6875,
+      "y1": 519.4444444444445
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f03",
+    "image": "f03.png",
+    "width": 2560,
+    "height": 1440,
+    "label_language": "ja",
+    "coordinate_space": "normalized_1000",
+    "transform": null,
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 349.30555555555554,
+      "x1": 579.6875,
+      "y1": 519.4444444444445
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f04",
+    "image": "f04.png",
+    "width": 1920,
+    "height": 1080,
+    "label_language": "zh",
+    "coordinate_space": "normalized_1000",
+    "transform": {
+      "type": "crop",
+      "offset_x": 100,
+      "offset_y": 50
+    },
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 350.0,
+      "x1": 579.6875,
+      "y1": 519.4444444444445
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f05",
+    "image": "f05.png",
+    "width": 1920,
+    "height": 1080,
+    "label_language": "en",
+    "coordinate_space": "normalized_1000",
+    "transform": {
+      "type": "padding",
+      "pad_x": 40,
+      "pad_y": 20
+    },
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 350.0,
+      "x1": 579.6875,
+      "y1": 519.4444444444445
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f06",
+    "image": "f06.png",
+    "width": 1440,
+    "height": 900,
+    "label_language": "de",
+    "coordinate_space": "normalized_1000",
+    "transform": {
+      "type": "scale",
+      "scale_x": 0.9,
+      "scale_y": 0.9
+    },
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 350.0,
+      "x1": 579.8611111111111,
+      "y1": 520.0
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f07",
+    "image": "f07.png",
+    "width": 1366,
+    "height": 768,
+    "label_language": "fr",
+    "coordinate_space": "normalized_1000",
+    "transform": null,
+    "target_missing": false,
+    "target_rect": {
+      "x0": 399.7071742313324,
+      "y0": 348.9583333333333,
+      "x1": 579.7950219619327,
+      "y1": 519.53125
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f08",
+    "image": "f08.png",
+    "width": 1920,
+    "height": 1080,
+    "label_language": "zh",
+    "coordinate_space": "normalized_1000",
+    "transform": null,
+    "target_missing": true,
+    "target_rect": null,
+    "bad_output": null
+  },
+  {
+    "id": "f09",
+    "image": "f09.png",
+    "width": 1600,
+    "height": 900,
+    "label_language": "ko",
+    "coordinate_space": "pixels",
+    "transform": null,
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 350.0,
+      "x1": 579.375,
+      "y1": 520.0
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f10",
+    "image": "f10.png",
+    "width": 1024,
+    "height": 768,
+    "label_language": "es",
+    "coordinate_space": "normalized_1",
+    "transform": null,
+    "target_missing": false,
+    "target_rect": {
+      "x0": 399.4140625,
+      "y0": 348.9583333333333,
+      "x1": 579.1015625,
+      "y1": 519.53125
+    },
+    "bad_output": null
+  },
+  {
+    "id": "f11",
+    "image": "f11.png",
+    "width": 1920,
+    "height": 1080,
+    "label_language": "zh",
+    "coordinate_space": "normalized_1000",
+    "transform": null,
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 350.0,
+      "x1": 579.6875,
+      "y1": 519.4444444444445
+    },
+    "bad_output": "out_of_bounds"
+  },
+  {
+    "id": "f12",
+    "image": "f12.png",
+    "width": 1920,
+    "height": 1080,
+    "label_language": "en",
+    "coordinate_space": "normalized_1000",
+    "transform": null,
+    "target_missing": false,
+    "target_rect": {
+      "x0": 400.0,
+      "y0": 350.0,
+      "x1": 579.6875,
+      "y1": 519.4444444444445
+    },
+    "bad_output": "non_numeric"
+  }
+]

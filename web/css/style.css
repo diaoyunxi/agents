@@ -790,6 +790,25 @@ label > .label {
 .prompt-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: none; flex-wrap: wrap; }
 .prompt-disabled .grow { opacity: .62; }
 
+/* 实时桌面模式面板 */
+.gui-panel {
+  position: fixed; right: 16px; top: 64px; bottom: 16px; width: 360px; z-index: 40;
+  display: flex; flex-direction: column; gap: 10px; padding: 14px;
+  background: var(--panel, #1c2129); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 16px 48px rgba(0,0,0,.45);
+}
+.gui-head, .gui-controls { display: flex; align-items: center; gap: 8px; }
+.gui-controls input { flex: 1; min-width: 0; }
+#guiVideo { width: 100%; max-height: 180px; background: #0d1015; border-radius: 8px; object-fit: contain; }
+.gui-ask { padding: 10px; border: 1px solid var(--orange); border-radius: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.gui-ask .hint { flex-basis: 100%; }
+.gui-log { flex: 1; overflow-y: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; }
+.gui-log-row { border-bottom: 1px solid rgba(255,255,255,.04); padding: 2px 0; }
+.gui-log-row.warn { color: var(--orange, #f0a04b); }
+.gui-log-row.err { color: #e06c6c; }
+.gui-log-row.dim { opacity: .62; }
+#guiModeBtn.on { border-color: var(--orange, #f0a04b); color: var(--orange, #f0a04b); }
+
 @media (max-width: 1100px) {
   .panel { width: 320px; }
   .convos { width: 232px; }

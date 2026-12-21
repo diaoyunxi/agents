@@ -151,6 +151,15 @@
       </div>
       <button class="primary" id="saveCustomCfg">保存自定义配置</button>
     </div>
+    <div class="card">
+      <h3>实时桌面模式 <span class="hint" style="font-weight:normal">（对话页可打开的全双工看/说/做模式）</span></h3>
+      <div class="hint">契约驱动运行时：状态黑板字段级隔离、唯一权限闸、快慢回路分离、双通道抢占、独立证据闭环。屏幕与麦克风需浏览器授权；装配规则见 spec/ 与文档 16。</div>
+      <div class="row">
+        <label><span class="label">启用功能</span><select id="gEnabled"><option value="0">关闭（默认）</option><option value="1">启用</option></select></label>
+        <label><span class="label">装配档位</span><select id="gProfile"><option value="real">real（真机适配器）</option><option value="mock">mock（空实现自检）</option></select></label>
+      </div>
+      <button class="primary" id="saveGuiMode">保存模式设置</button>
+    </div>
   </div>
 
   <div id="panel-mcp" style="display:none">

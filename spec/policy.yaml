@@ -1,0 +1,36 @@
+schema_version: 1
+
+# 唯一权限闸：所有层、所有降级路径的动作共用同一判定逻辑。
+gate:
+  decisions: [ALLOW, ASK, DENY]
+  default: ASK
+  rules:
+    - match: {type: move}
+      decision: ALLOW
+    - match: {type: scroll}
+      decision: ALLOW
+    - match: {type: click}
+      decision: ALLOW
+    - match: {type: key}
+      decision: ASK
+    - match: {type: type}
+      decision: ASK
+    - match: {type: terminate}
+      decision: ALLOW
+  # 高危动作：同步 hold，留文字摘要与操作记录，不可逆动作提交前必须有证据。
+  high_risk_actions: [key, type, click]
+  irreversible_requires_precommit_evidence: true
+  ask_requires_text_summary: true
+  ask_requires_operation_record: true
+  sandbox:
+    enabled: true
+    egress_filter: true
+    allow_hosts: []
+  circuit_breaker:
+    max_steps: 40
+    max_denies: 5
+    max_asks: 20
+  isolation:
+    screen_derived_acl_enforced: true
+    planner_graph_before_screen_derived: true
+    degraded_path_through_gate: true

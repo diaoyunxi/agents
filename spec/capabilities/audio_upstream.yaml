@@ -1,0 +1,18 @@
+slot: audio_upstream
+loop: fast
+adapter: gui_runtime.adapters.mock:NullAudioStream
+provides: [audio_chunks]
+requires: []
+constraints:
+  modalities: [audio]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 空实现不产生真实音频分片
+  - 声学 VAD 只给「有语音」事件，话轮结束不由静音推断
+eval_evidence: []

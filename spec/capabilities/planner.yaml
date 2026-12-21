@@ -1,0 +1,18 @@
+slot: planner
+loop: slow
+adapter: gui_runtime.adapters.mock:NullPlanner
+provides: [execution_graph]
+requires: [structured_tokens]
+constraints:
+  modalities: [text]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 规划侧在接触任何屏幕派生字段之前必须生成完整执行图
+  - 组合式降级为旁路观察者，不把链路拆开
+eval_evidence: []

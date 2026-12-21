@@ -1,0 +1,18 @@
+slot: tokenize
+loop: fast
+adapter: gui_runtime.adapters.real:RealTokenizer
+provides: [structured_tokens]
+requires: [screen_frames, audio_chunks]
+constraints:
+  modalities: [video, audio, text]
+  languages: []
+  coordinate_space: null
+  frame_rate: 10
+  stream_support: true
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 只做结构化包装与时间戳归一，不引入额外推理
+  - 屏幕派生字段与控制流字段必须隔离
+eval_evidence: []

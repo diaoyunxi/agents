@@ -56,6 +56,10 @@
 - [tools/web_search/tools.md](tools/web_search/tools.md)
 - [tools/write_to_file/tools.md](tools/write_to_file/tools.md)
 
+## 实时桌面模式
+
+对话页可打开的全双工「看/说/做」模式（默认关闭）：持续屏幕/音频上行与动作下行重叠、双通道抢占、唯一权限闸与字段级状态黑板。装配规则在 `spec/` 契约目录，代码只读契约；真机采集与执行器作为适配器接入，空实现也能跑 conformance。详见 [doc/16-实时桌面模式.md](doc/16-实时桌面模式.md) 与 [验收报告](doc/gui-conformance-report.json)。
+
 ---
 
 > 文档与代码一致性按 `doc/` 各分册核对；实现以仓库源码为准。

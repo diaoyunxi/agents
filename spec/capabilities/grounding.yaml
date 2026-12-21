@@ -1,0 +1,18 @@
+slot: grounding
+loop: fast
+adapter: gui_runtime.adapters.mock:NullGrounding
+provides: [grounding_evidence]
+requires: [screen_frames]
+constraints:
+  modalities: [video]
+  languages: []
+  coordinate_space: pixels
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 异步 grounding 旁路校验落点，下一帧回流
+  - 拒绝非数值 / 非有限 / 越界预测，绝不 clamp 到边缘
+eval_evidence: []

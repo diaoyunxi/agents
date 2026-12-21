@@ -1,0 +1,19 @@
+slot: screen_upstream
+loop: fast
+adapter: gui_runtime.adapters.real:RealScreenStream
+provides: [screen_frames]
+requires: []
+constraints:
+  modalities: [video]
+  languages: []
+  coordinate_space: pixels
+  frame_rate: 10
+  stream_support: true
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 采集端需用户显式授权桌面共享，浏览器策略决定可用分辨率与帧率
+  - 裁剪或 padding 过的输入先做偏移/缩放再比对原屏，坐标以原屏为准
+  - 帧龄超过契约上限的动作直接丢弃，不按旧画面盲点
+eval_evidence: []

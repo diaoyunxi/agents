@@ -1,0 +1,18 @@
+slot: tts
+loop: fast
+adapter: gui_runtime.adapters.real:RealTTS
+provides: [speech_stream]
+requires: [gate_decision]
+constraints:
+  modalities: [audio]
+  languages: []
+  coordinate_space: null
+  frame_rate: 10
+  stream_support: true
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 语音播放由采集端渲染，后端只下发可取消的流式片段
+  - 抢占触发时关掉 TTS 流并清空播放队列
+eval_evidence: []
