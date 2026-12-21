@@ -1,0 +1,18 @@
+slot: tts
+loop: fast
+adapter: gui_runtime.adapters.mock:NullTTS
+provides: [speech_stream]
+requires: [gate_decision]
+constraints:
+  modalities: [audio]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 空实现不产生真实语音流
+  - 抢占触发时必须关掉 TTS 流并清空播放队列
+eval_evidence: []

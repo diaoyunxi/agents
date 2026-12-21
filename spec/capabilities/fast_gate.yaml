@@ -1,0 +1,18 @@
+slot: fast_gate
+loop: fast
+adapter: gui_runtime.adapters.mock:NullGateAdapter
+provides: [gate_decision]
+requires: [action_blocks]
+constraints:
+  modalities: [action]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 闸的判定逻辑、沙箱、egress 过滤、熔断由模型外程序执行
+  - 降级路径同样过权限闸
+eval_evidence: []

@@ -1,0 +1,18 @@
+slot: sync_evidence
+loop: fast
+adapter: gui_runtime.adapters.mock:NullSyncEvidence
+provides: [precommit_evidence]
+requires: [grounding_evidence]
+constraints:
+  modalities: [video]
+  languages: []
+  coordinate_space: pixels
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 不可逆动作的证据不得晚于提交
+  - 每步实时反馈不得进入关键回路
+eval_evidence: []

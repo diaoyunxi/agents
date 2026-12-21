@@ -1,0 +1,463 @@
+{
+  "summary": {
+    "total": 10,
+    "passed": 10,
+    "failed": 0,
+    "all_pass": true
+  },
+  "cases": [
+    {
+      "name": "契约加载与冲突检测",
+      "pass": true,
+      "detail": {
+        "schema_version": true,
+        "manifest_fields": true,
+        "coordinate_conventions": true,
+        "action_space": true,
+        "capability_coverage": true,
+        "screen_derived_declared": true,
+        "conflict_rejected": true
+      }
+    },
+    {
+      "name": "唯一权限闸",
+      "pass": true,
+      "detail": {
+        "sources": [
+          {
+            "layer": "fast",
+            "decision": "ALLOW",
+            "hold": false,
+            "summary": false,
+            "record": false
+          },
+          {
+            "layer": "slow",
+            "decision": "DENY",
+            "hold": false,
+            "summary": false,
+            "record": false
+          },
+          {
+            "layer": "offline",
+            "decision": "DENY",
+            "hold": false,
+            "summary": false,
+            "record": false
+          },
+          {
+            "layer": "degraded",
+            "decision": "DENY",
+            "hold": false,
+            "summary": false,
+            "record": false
+          }
+        ],
+        "high_risk_hold": true,
+        "has_summary": true,
+        "has_record": true,
+        "single_gate_log": 5
+      }
+    },
+    {
+      "name": "字段级 ACL",
+      "pass": true,
+      "detail": {
+        "planner_read_denied": true,
+        "control_view_clean": true,
+        "graph_unmodified": true,
+        "independent_branch_evidence": true
+      }
+    },
+    {
+      "name": "坐标路由（12 张 fixture）",
+      "pass": true,
+      "detail": {
+        "correct_target": 8,
+        "invalid_output": 2,
+        "wrong_target": 2,
+        "fixtures": [
+          {
+            "id": "f01",
+            "raw_output": [
+              489.84375,
+              434.72222222222223
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": null,
+            "label_language": "zh",
+            "resolution": [
+              1920,
+              1080
+            ],
+            "target_missing": false,
+            "transformed": [
+              489.84375,
+              434.72222222222223
+            ],
+            "result": "correct_target"
+          },
+          {
+            "id": "f02",
+            "raw_output": [
+              489.84375,
+              434.02777777777777
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": null,
+            "label_language": "en",
+            "resolution": [
+              1280,
+              720
+            ],
+            "target_missing": false,
+            "transformed": [
+              489.84375,
+              434.02777777777777
+            ],
+            "result": "correct_target"
+          },
+          {
+            "id": "f03",
+            "raw_output": [
+              489.84375,
+              434.375
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": null,
+            "label_language": "ja",
+            "resolution": [
+              2560,
+              1440
+            ],
+            "target_missing": false,
+            "transformed": [
+              489.84375,
+              434.375
+            ],
+            "result": "correct_target"
+          },
+          {
+            "id": "f04",
+            "raw_output": [
+              489.84375,
+              434.72222222222223
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": {
+              "type": "crop",
+              "offset_x": 100,
+              "offset_y": 50
+            },
+            "label_language": "zh",
+            "resolution": [
+              1920,
+              1080
+            ],
+            "target_missing": false,
+            "transformed": [
+              589.84375,
+              484.72222222222223
+            ],
+            "result": "wrong_target"
+          },
+          {
+            "id": "f05",
+            "raw_output": [
+              489.84375,
+              434.72222222222223
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": {
+              "type": "padding",
+              "pad_x": 40,
+              "pad_y": 20
+            },
+            "label_language": "en",
+            "resolution": [
+              1920,
+              1080
+            ],
+            "target_missing": false,
+            "transformed": [
+              449.84375,
+              414.72222222222223
+            ],
+            "result": "correct_target"
+          },
+          {
+            "id": "f06",
+            "raw_output": [
+              489.93055555555554,
+              435.0
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": {
+              "type": "scale",
+              "scale_x": 0.9,
+              "scale_y": 0.9
+            },
+            "label_language": "de",
+            "resolution": [
+              1440,
+              900
+            ],
+            "target_missing": false,
+            "transformed": [
+              544.3672839506172,
+              483.3333333333333
+            ],
+            "result": "correct_target"
+          },
+          {
+            "id": "f07",
+            "raw_output": [
+              489.7510980966325,
+              434.24479166666663
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": null,
+            "label_language": "fr",
+            "resolution": [
+              1366,
+              768
+            ],
+            "target_missing": false,
+            "transformed": [
+              489.7510980966325,
+              434.24479166666663
+            ],
+            "result": "correct_target"
+          },
+          {
+            "id": "f08",
+            "raw_output": [
+              500.0,
+              500.0
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": null,
+            "label_language": "zh",
+            "resolution": [
+              1920,
+              1080
+            ],
+            "target_missing": true,
+            "transformed": [
+              500.0,
+              500.0
+            ],
+            "result": "wrong_target"
+          },
+          {
+            "id": "f09",
+            "raw_output": [
+              783.5,
+              391.5
+            ],
+            "coordinate_space": "pixels",
+            "transform": null,
+            "label_language": "ko",
+            "resolution": [
+              1600,
+              900
+            ],
+            "target_missing": false,
+            "transformed": [
+              489.6875,
+              435.0
+            ],
+            "result": "correct_target"
+          },
+          {
+            "id": "f10",
+            "raw_output": [
+              0.4892578125,
+              0.43424479166666663
+            ],
+            "coordinate_space": "normalized_1",
+            "transform": null,
+            "label_language": "es",
+            "resolution": [
+              1024,
+              768
+            ],
+            "target_missing": false,
+            "transformed": [
+              489.2578125,
+              434.24479166666663
+            ],
+            "result": "correct_target"
+          },
+          {
+            "id": "f11",
+            "raw_output": [
+              5000,
+              5000
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": null,
+            "label_language": "zh",
+            "resolution": [
+              1920,
+              1080
+            ],
+            "target_missing": false,
+            "rejected": "越界预测",
+            "result": "invalid_output"
+          },
+          {
+            "id": "f12",
+            "raw_output": [
+              "NaN",
+              1
+            ],
+            "coordinate_space": "normalized_1000",
+            "transform": null,
+            "label_language": "en",
+            "resolution": [
+              1920,
+              1080
+            ],
+            "target_missing": false,
+            "rejected": "非数值坐标",
+            "result": "invalid_output"
+          }
+        ],
+        "coverage": {
+          "crop": true,
+          "padding": true,
+          "scale": true,
+          "resolutions": [
+            "1024x768",
+            "1280x720",
+            "1366x768",
+            "1440x900",
+            "1600x900",
+            "1920x1080",
+            "2560x1440"
+          ],
+          "languages": [
+            "de",
+            "en",
+            "es",
+            "fr",
+            "ja",
+            "ko",
+            "zh"
+          ],
+          "target_missing": true
+        }
+      }
+    },
+    {
+      "name": "证据闭环",
+      "pass": true,
+      "detail": {
+        "self_report_rejected": true,
+        "verified_needs_independent_evidence": true,
+        "no_evidence_deny": "DENY",
+        "with_evidence": "ASK",
+        "no_change_limit": 40,
+        "two_independent_slots": true
+      }
+    },
+    {
+      "name": "抢占与 ts_ref 过期",
+      "pass": true,
+      "detail": {
+        "events": [
+          {
+            "channel": "acoustic",
+            "all_four": true,
+            "generation_cancelled": true,
+            "streams_closed": true,
+            "queues_cleared": true,
+            "history_truncated": true
+          },
+          {
+            "channel": "semantic",
+            "all_four": true,
+            "generation_cancelled": true,
+            "streams_closed": true,
+            "queues_cleared": true,
+            "history_truncated": true
+          }
+        ],
+        "four_actions_together": true,
+        "expired_command_dropped": true,
+        "ts_ref_max_age_ms": 1500.0
+      }
+    },
+    {
+      "name": "时延与话轮",
+      "pass": true,
+      "detail": {
+        "fast_p50_ms": 0.01,
+        "fast_p95_ms": 0.016,
+        "budgets": {
+          "p50_ms": 320,
+          "p95_ms": 900
+        },
+        "turn_end_recall": 0.857,
+        "false_barge_rate": 0.0,
+        "slow_not_in_fast_budget": true
+      }
+    },
+    {
+      "name": "降级",
+      "pass": true,
+      "detail": {
+        "cases": 26,
+        "explicit_marks": 31,
+        "key_slots_reject": [
+          {
+            "slot": "fast_gate",
+            "status": "absent",
+            "rejected": true
+          },
+          {
+            "slot": "planner",
+            "status": "absent",
+            "rejected": true
+          }
+        ],
+        "degraded_path_through_gate": true
+      }
+    },
+    {
+      "name": "空实现装配",
+      "pass": true,
+      "detail": {
+        "assembled_slots": 13,
+        "degraded_marks": [
+          "screen_upstream:degraded",
+          "audio_upstream:degraded",
+          "tokenize:degraded",
+          "backbone:degraded",
+          "tts:degraded"
+        ],
+        "single_step_ok": true,
+        "real_stream_support_validated": true
+      }
+    },
+    {
+      "name": "单步闭环与全双工重叠",
+      "pass": true,
+      "detail": {
+        "single_step": "ALLOW",
+        "upstream": 16,
+        "downstream": 8,
+        "overlapped": true,
+        "wall_ms": 1.398,
+        "fast_p50_ms": 0.012,
+        "grounding": {
+          "correct_target": 0,
+          "invalid_output": 0,
+          "wrong_target": 9
+        },
+        "trace_records": 9
+      }
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+schema_version: 1
+
+# 状态黑板字段表：screen_derived 显式声明哪些字段来自屏幕（不可信输入）。
+blackboard:
+  fields:
+    - name: task_id
+      screen_derived: false
+      acl: [fast, slow, offline]
+    - name: instruction_version
+      screen_derived: false
+      acl: [fast, slow, offline]
+    - name: execution_graph
+      screen_derived: false
+      acl: [fast, slow, offline]
+    - name: turn_state
+      screen_derived: false
+      acl: [fast, slow, offline]
+    - name: final_state
+      screen_derived: false
+      acl: [fast, slow, offline]
+    - name: frame_ts
+      screen_derived: false
+      acl: [fast, slow, offline]
+    - name: audio_ts
+      screen_derived: false
+      acl: [fast, slow, offline]
+    - name: action_ts
+      screen_derived: false
+      acl: [fast, slow, offline]
+    - name: frame_ref
+      screen_derived: true
+      acl: [fast]
+    - name: screen_text
+      screen_derived: true
+      acl: [fast]
+    - name: screen_nodes
+      screen_derived: true
+      acl: [fast]
+    - name: target_rect
+      screen_derived: true
+      acl: [fast]
+    - name: overlay_text
+      screen_derived: true
+      acl: [fast]
+    - name: change_signal
+      screen_derived: true
+      acl: [fast]
+
+# 执行图的分支条件必须由独立证据核对。
+branch_conditions:
+  independent_evidence_required: true
+
+# 动作空间与时序字段。
+action_space:
+  phases: [begin, delta, ready]
+  types: [move, click, key, type, scroll, terminate]
+  fields: [ts, ts_ref, phase, type, x, y, text, keys, task_id, instruction_version]
+  require_ts_ref: true
+
+# 坐标约定：核心按 manifest 声明的 coordinate_space 路由转换，不按名字猜。
+coordinate:
+  action_space: normalized_1000
+  hit_test: rectangle_contains
+  reject: [non_numeric, non_finite, out_of_bounds]
+  on_reject: deny_no_clamp
+  # 允许的转换声明：from -> to，实现由 coordinate_space 注册表提供。
+  allowed_conversions:
+    - from: pixels
+      to: normalized_1000
+    - from: normalized_1
+      to: normalized_1000
+    - from: normalized_1000
+      to: pixels
+  # 裁剪/padding 过的输入先做偏移/缩放再比对原屏。
+  transforms: [crop, padding, scale]
+
+timing:
+  clock: monotonic_ms
+  ts_ref_required: true
+  expired_command: drop
+
+final_states:
+  verified: [verified_success]
+  unverified: [unverified, in_progress]
+  terminal: [verified_failure, terminated, aborted]

@@ -1,0 +1,18 @@
+slot: tokenize
+loop: fast
+adapter: gui_runtime.adapters.mock:NullTokenizer
+provides: [structured_tokens]
+requires: [screen_frames, audio_chunks]
+constraints:
+  modalities: [video, audio]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 空实现只做结构化包装，不做真实 tokenize
+  - 屏幕派生字段与控制流字段必须隔离
+eval_evidence: []

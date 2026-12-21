@@ -97,6 +97,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "restart_backoff": 1.0,   # 崩溃重拉指数退避基数（秒）：1/2/4/8/16...
         "restart_cap": 60.0,      # 单次退避上限（秒）
     },
+    "gui_runtime": {
+        # 对话页「实时桌面」模式的功能开关；默认关闭
+        "enabled": False,
+        # real=真机适配器；mock=空实现（装配自检/降级演练）
+        "profile": "real",
+    },
     "ui": {
         "theme": "dark",
         # embedded=内置轻量 WebView 窗口；system=显式回退系统浏览器；none=不弹窗

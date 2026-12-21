@@ -1,0 +1,20 @@
+slot: executor
+loop: fast
+adapter: gui_runtime.adapters.real:RealExecutor
+provides: [execution_report]
+requires: [gate_decision]
+constraints:
+  modalities: [action]
+  languages: []
+  coordinate_space: normalized_1000
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 依赖运行主机提供的输入投递能力，缺少时显式 degraded 而非静默假设可用
+  - 用户鼠标移动即接管，全局停止键由执行层处理
+  - 光标到位与提交点击分离，ready 之前仍可取消
+  - 不做真实生产账号授权，优先隔离沙箱或测试账号
+eval_evidence: []

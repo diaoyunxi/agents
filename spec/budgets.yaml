@@ -1,0 +1,28 @@
+schema_version: 1
+
+loops:
+  fast:
+    p50_ms: 320
+    p95_ms: 900
+    includes_slots: [screen_upstream, audio_upstream, tokenize, backbone, fast_gate, executor, grounding, sync_evidence]
+    # 慢/离线回路组件不得计入快回路预算。
+    excludes_loops: [slow, offline]
+  slow:
+    p50_ms: 2500
+    p95_ms: 8000
+    includes_slots: [planner, reviewer]
+  offline:
+    p50_ms: 0
+    p95_ms: 0
+    includes_slots: [async_audit]
+
+# 回传命令 ts_ref 的最大有效期（统一时钟口径）。
+command_max_age_ms: 1500
+
+evaluation:
+  turn_end_recall_min: 0.85
+  false_barge_max: 0.15
+  latency_percentiles: [50, 95]
+  # 静态落点分数不得当作任务成功率汇报；成功率只认独立证据。
+  success_metric: independent_evidence_only
+  grounding_report: [correct_target, invalid_output, wrong_target]

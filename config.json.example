@@ -47,6 +47,10 @@
     "restart_backoff": 1.0,
     "restart_cap": 60.0
   },
+  "gui_runtime": {
+    "enabled": false,
+    "profile": "real"
+  },
   "ui": {
     "theme": "dark",
     "browser": "embedded",

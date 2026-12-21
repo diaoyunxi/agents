@@ -1,0 +1,20 @@
+slot: backbone
+loop: fast
+adapter: gui_runtime.adapters.real:RealBackbone
+provides: [action_blocks]
+requires: [structured_tokens]
+constraints:
+  modalities: [video, audio, text]
+  languages: []
+  coordinate_space: normalized_1000
+  frame_rate: 10
+  stream_support: true
+weights_or_service:
+  source: external_service
+status: available
+known_limitations:
+  - 流式推理由主程序注入的回调提供，不绑定具体模型、供应商或参数量
+  - 未提供回调时显式 degraded，不静默假设可用
+  - 既读屏又出动作的主干本身是注入暴露面，隔离线落在字段级而非槽级
+  - 兜底靠闸 + 审查 + 证据三层
+eval_evidence: []

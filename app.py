@@ -246,7 +246,7 @@ async def api_get_config(request: Request):
 @app.put("/api/config")
 async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
     require_auth(request)
-    allowed_top = {"auth", "ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression"}
+    allowed_top = {"auth", "ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression", "gui_runtime"}
 
     server_patch = (payload or {}).get("server")
     if isinstance(server_patch, dict) and "workspace" in server_patch:

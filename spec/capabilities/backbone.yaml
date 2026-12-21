@@ -1,0 +1,18 @@
+slot: backbone
+loop: fast
+adapter: gui_runtime.adapters.mock:NullBackbone
+provides: [action_blocks]
+requires: [structured_tokens]
+constraints:
+  modalities: [video, audio, text]
+  languages: []
+  coordinate_space: normalized_1000
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 既读屏又出动作的主干本身是注入暴露面，隔离线落在字段级而非槽级
+  - 空实现输出固定动作块，不代表任何推理能力
+eval_evidence: []
