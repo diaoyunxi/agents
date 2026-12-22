@@ -24,7 +24,7 @@ import config
 import worker_supervisor as wsup
 from worker_state import SNAPSHOT_VERSION, ResumeHook, snapshot_path
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 class ResumeHookTests(unittest.TestCase):

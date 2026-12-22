@@ -15,7 +15,6 @@ import config
 import mcp_manager
 import ws_server
 
-
 SERVERS = [
     {"id": "mcp_1", "name": "demo", "command": "npx", "args": [], "env": {}, "cwd": "", "enabled": True},
 ]

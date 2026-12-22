@@ -12,7 +12,7 @@ from gui_runtime.contracts import ContractError, Contracts
 from gui_runtime.coordinates import CoordinateRejected
 from gui_runtime.runtime import Runtime
 
-BASE = Path(__file__).resolve().parent
+BASE = Path(__file__).resolve().parent.parent
 
 
 class _Registry:

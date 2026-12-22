@@ -13,7 +13,7 @@ import config
 import secret_vault
 import ws_server
 
-SECRET = "sk-test-9f8e7d6c5b4a3210"  # noqa: S105  # 测试用假密钥
+SECRET = "sk-test-9f8e7d6c5b4a3210"  # 测试用假密钥
 
 
 class _IsolatedCase(unittest.TestCase):

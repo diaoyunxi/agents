@@ -20,3 +20,7 @@ ignore = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["agents"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
