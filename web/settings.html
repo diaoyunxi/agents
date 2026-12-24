@@ -159,6 +159,10 @@
         <label><span class="label">装配档位</span><select id="gProfile"><option value="real">real（真机适配器）</option><option value="mock">mock（空实现自检）</option></select></label>
       </div>
       <button class="primary" id="saveGuiMode">保存模式设置</button>
+      <h3 style="margin-top:16px">槽位服务地址 <span class="hint" style="font-weight:normal">（OpenAI 兼容服务，留空用默认适配器）</span></h3>
+      <div class="hint">槽位清单来自 spec/slots.yaml；填入地址后该槽在下一次启动模式时装配为服务适配器，运行中修改也会立即被读取。地址属于运行时配置，装配规则仍只读契约。</div>
+      <div id="guiServices"></div>
+      <button class="ghost" id="saveGuiServices">保存服务地址</button>
     </div>
   </div>
 

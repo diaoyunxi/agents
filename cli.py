@@ -1904,6 +1904,18 @@ class CLI:
         for key in ("idle_ttl", "max_restarts", "restart_backoff", "restart_cap"):
             print("  {0:<22} {1}".format("worker." + key,
                                          (cfg.get("worker") or {}).get(key)))
+        section("实时桌面 · 槽位服务地址")
+        gui = cfg.get("gui_runtime") or {}
+        print("  {0:<22} {1}".format("gui_runtime.enabled", gui.get("enabled")))
+        print("  {0:<22} {1}".format("gui_runtime.profile", gui.get("profile")))
+        services = gui.get("services") or {}
+        if isinstance(services, dict) and services:
+            for slot, item in services.items():
+                item = item if isinstance(item, dict) else {"base_url": item}
+                addr = str(item.get("base_url") or "（未配置）")
+                print("  {0:<22} {1}".format("services." + str(slot), addr))
+        else:
+            print("  （未配置任何槽位服务地址）")
         section("密钥栏")
         vault = cfg.get("vault") or []
         if vault:

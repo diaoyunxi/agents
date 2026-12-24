@@ -1,0 +1,21 @@
+# 由运行时配置注入服务地址的槽能力声明；模型名/权重/阈值不写进核心代码。
+slot: audio_upstream
+loop: fast
+adapter: gui_runtime.adapters.llama:LlamaAudioStream
+provides: [audio_chunks]
+requires: []
+constraints:
+  modalities: [audio]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: true
+weights_or_service:
+  source: external_service
+status: available
+known_limitations:
+  - 声学 VAD 只给「有语音」事件，话轮结束由话轮结束事件与状态机共同推进
+  - 听见静音就调用模型是明确禁止的路径
+  - 采集端当前只上行 VAD 事件；可选转写需采集端提供音频分片，音频输入属实验性能力
+  - 服务地址由运行时配置注入，地址留空时该槽显式降级并留可追踪标记
+eval_evidence: []

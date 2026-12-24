@@ -49,7 +49,15 @@
   },
   "gui_runtime": {
     "enabled": false,
-    "profile": "real"
+    "profile": "real",
+    "services": {
+      "backbone":  { "base_url": "", "model": "" },
+      "grounding": { "base_url": "", "model": "" },
+      "planner":   { "base_url": "", "model": "" },
+      "reviewer":  { "base_url": "", "model": "" },
+      "tts":       { "base_url": "", "model": "" },
+      "audio_upstream": { "base_url": "", "model": "" }
+    }
   },
   "ui": {
     "theme": "dark",

@@ -1,0 +1,22 @@
+# 由运行时配置注入服务地址的槽能力声明；模型名/权重/阈值不写进核心代码。
+slot: reviewer
+loop: slow
+adapter: gui_runtime.adapters.llama:LlamaReviewer
+provides: [branch_evidence]
+requires: [execution_graph]
+constraints:
+  modalities: [text]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: external_service
+status: available
+known_limitations:
+  - 分支条件独立证据核对是隔离之外的必要补充，防 UI 操纵触发合法但非预期路径
+  - 服务地址由运行时配置注入，地址留空时该槽显式降级并留可追踪标记
+  - 若与主干同源权重，审查能力不构成真正独立证据
+  - 审查槽作为旁路观察者，不参与唯一权限闸判定，不计入快回路预算
+  - 当前配方不喂主干失败轨迹（本仓库不做训练）
+eval_evidence: []

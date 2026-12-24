@@ -1,0 +1,20 @@
+# 由运行时配置注入服务地址的槽能力声明；模型名/权重/阈值不写进核心代码。
+slot: tts
+loop: fast
+adapter: gui_runtime.adapters.llama:LlamaTTS
+provides: [speech_stream]
+requires: [gate_decision]
+constraints:
+  modalities: [text, audio]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: true
+weights_or_service:
+  source: external_service
+status: available
+known_limitations:
+  - 语音片段可取消，抢占时必须同时关掉 TTS 流并清空播放队列
+  - 服务地址由运行时配置注入，地址留空时该槽显式降级并留可追踪标记
+  - 语音合成端点返回完整音频，非逐字流式首包；首包延迟取决于服务端实现
+eval_evidence: []

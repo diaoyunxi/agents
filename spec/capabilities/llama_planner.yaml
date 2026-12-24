@@ -1,0 +1,21 @@
+# 由运行时配置注入服务地址的槽能力声明；模型名/权重/阈值不写进核心代码。
+slot: planner
+loop: slow
+adapter: gui_runtime.adapters.llama:LlamaPlanner
+provides: [execution_graph]
+requires: [structured_tokens]
+constraints:
+  modalities: [text]
+  languages: []
+  coordinate_space: null
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: external_service
+status: available
+known_limitations:
+  - 规划侧在接触任何屏幕派生字段之前生成完整执行图，旁路产出只做子目标节点白名单合并
+  - 服务地址由运行时配置注入，地址留空时该槽显式降级并留可追踪标记
+  - 慢回路组件不计入快回路预算
+  - 组合式降级为旁路观察者，而非把链路拆开
+eval_evidence: []

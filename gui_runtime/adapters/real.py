@@ -22,6 +22,7 @@ class RealScreenStream(Adapter):
     def __init__(self, slot, manifest, status="available", context=None):
         super().__init__(slot, manifest, status, context)
         self.last_frame: dict | None = None
+        self.last_image: str | None = None
         self.frames = 0
 
     def observe(self, payload: dict) -> dict | None:
@@ -51,6 +52,7 @@ class RealScreenStream(Adapter):
         }
         self.frames += 1
         self.last_frame = frame
+        self.last_image = blob
         return {"screen_frames": [frame], "frame_ref": frame["frame_ref"]}
 
 

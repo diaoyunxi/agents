@@ -268,6 +268,17 @@ async def api_put_config(request: Request, payload: Annotated[dict, Body()]):
         if error:
             raise HTTPException(status_code=400, detail=error)
 
+    # 槽位服务地址与 WS 路径同一套校验与脱敏回填
+    gui_patch = (payload or {}).get("gui_runtime")
+    if isinstance(gui_patch, dict) and "services" in gui_patch:
+        from gui_runtime.contracts import Contracts
+        allowed_slots = {s["slot"] for s in Contracts(BASE_DIR / "spec").load().service_slots()}
+        try:
+            cleaned = config.normalize_gui_services(gui_patch["services"], allowed_slots)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        payload = dict(payload, gui_runtime=dict(gui_patch, services=cleaned))
+
     def _mutate(cfg):
         for key, value in (payload or {}).items():
             if key in list_top:

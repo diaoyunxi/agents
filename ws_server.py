@@ -525,6 +525,14 @@ class OperationDispatcher:
         allowed_top = {"ai", "tool_limits", "tool_toggles", "mcp_servers", "server", "ui", "custom", "compression", "gui_runtime"}
         payload = data or {}
 
+        # 服务地址是运行时配置：键必须来自契约声明的可注入槽，避免把规格写回代码。
+        gui_patch = payload.get("gui_runtime")
+        if isinstance(gui_patch, dict) and "services" in gui_patch:
+            from gui_runtime.contracts import Contracts
+            allowed_slots = {s["slot"] for s in Contracts(BASE_DIR / "spec").load().service_slots()}
+            cleaned = config.normalize_gui_services(gui_patch["services"], allowed_slots)
+            payload = dict(payload, gui_runtime=dict(gui_patch, services=cleaned))
+
         server_patch = payload.get("server")
         if isinstance(server_patch, dict) and "workspace" in server_patch:
             raw = str(server_patch.get("workspace") or ".").strip() or "."
@@ -1286,6 +1294,18 @@ class OperationDispatcher:
     def _gui_stop(self, conn: "Connection", data: dict) -> dict:
         return self._gui_bridge().stop(str(data.get("conversation_id") or ""))
 
+    def _gui_services(self, conn: "Connection", data: dict) -> dict:
+        """设置页读取服务地址清单；槽名与装配入口由契约给出。"""
+
+        bridge = get_gui_bridge()
+        if bridge is None:
+            return {"slots": []}
+        return bridge.services()
+
+    def _gui_speak(self, conn: "Connection", data: dict) -> dict:
+        return self._gui_bridge().speak(str(data.get("conversation_id") or ""),
+                                        str(data.get("text") or ""))
+
     def _gui_status(self, conn: "Connection", data: dict) -> dict:
         bid = str(data.get("conversation_id") or "")
         bridge = get_gui_bridge()
@@ -1490,6 +1510,8 @@ class OperationDispatcher:
             "gui.barge": self._gui_barge,
             "gui.finish": self._gui_finish,
             "gui.model": self._gui_model,
+            "gui.speak": self._gui_speak,
+            "gui.services": self._gui_services,
             "health": self._health,
             "update.status": self._update_status,
             "update.result": self._update_result,

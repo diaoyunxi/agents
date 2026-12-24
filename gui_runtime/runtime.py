@@ -13,6 +13,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import config
+
 from .actions import ActionFactory, ClientExecutor
 from .adapters import load_adapter
 from .blackboard import ACLDenied, Blackboard
@@ -24,6 +26,15 @@ from .gate import Gate, GateDecision
 from .planner import BranchChecker, Planner
 from .preemption import Preemption, PreemptionEvent
 from .trace import TrajectoryLog
+
+
+def service_configured(slot: str) -> bool:
+    """该槽是否由网页设置注入了服务地址；地址属于运行时配置，不属于契约规格。"""
+
+    raw = config.get("gui_runtime.services." + str(slot))
+    if isinstance(raw, str):
+        return bool(raw.strip())
+    return isinstance(raw, dict) and bool(str(raw.get("base_url") or "").strip())
 
 
 class Runtime:
@@ -66,11 +77,21 @@ class Runtime:
         resolved = self.contracts.resolve(self.profile)
         for item in resolved:
             slot, status = item["slot"], item["status"]
-            mstatus = item["manifest"].get("status", "available")
+            adapter, manifest = item["adapter"], item["manifest"]
+            # 服务地址是运行时配置（不是规格）：配了地址才把该槽换成服务适配器，
+            # manifest 仍只声明能力与坐标约定。契约与核心代码都不认组件名。
+            service_adapter = item.get("service_adapter")
+            if self.profile != "mock" and service_adapter and service_configured(slot):
+                candidate = self.contracts.manifest_for(slot, service_adapter)
+                s = self.contracts.slot(slot)
+                if s.get("requires_continuous_stream") and \
+                        not (candidate.get("constraints") or {}).get("stream_support"):
+                    raise ContractError(f"stream_support 不足的组件不得装配到连续流槽: {slot}")
+                adapter, manifest = service_adapter, candidate
+            mstatus = manifest.get("status", "available")
             eff = status if status != "available" else mstatus
             try:
-                ad = load_adapter(item["adapter"], slot, item["manifest"], eff,
-                                  {"runtime": self})
+                ad = load_adapter(adapter, slot, manifest, eff, {"runtime": self})
             except (ImportError, AttributeError, ValueError) as exc:
                 raise ContractError(f"适配器装配失败 {slot}: {exc}") from exc
             self.adapters[slot] = ad
@@ -96,6 +117,16 @@ class Runtime:
         self.board.write("action_ts", self.clock.now(), "fast")
         # 规划侧只读控制流视图，生成完整执行图后再写回黑板
         graph = self.planner.build_graph(self.board, goal=goal)
+        # 服务注入的规划槽是慢回路旁路观察者：只读控制流视图，产出子目标节点。
+        # 白名单过滤，屏幕派生字段与分支都不得由旁路改写。
+        extra = self.adapters["planner"].produce(
+            {"structured_tokens": self.board.control_view()}) or {}
+        candidate = extra.get("execution_graph")
+        if isinstance(candidate, dict) and isinstance(candidate.get("nodes"), list):
+            for node in candidate["nodes"]:
+                if isinstance(node, dict) and node.get("id") and node.get("goal"):
+                    graph.nodes.append({"id": str(node["id"]), "goal": str(node["goal"]),
+                                        "service_sidecar": True})
         self.planner.write_graph(self.board, graph)
         # 独立证据核对：没有证据时分支不得放行
         checked = self.branch.verify(graph.branches[0], None, self.board)
@@ -284,9 +315,22 @@ class Runtime:
         audit = self.async_audit.audit({**{k: sample.get(k) for k in
                                            (self.contracts.alignment["trajectory_log"]["fields"])},
                                         "final_result": state})
+        # 慢/离线旁路观察：审查槽只做独立证据核对的观察者，不参与闸判定，
+        # 也不计入快回路预算统计。
+        review = self.adapters["reviewer"].produce(
+            {"execution_graph": self.board.read("execution_graph", "slow") or {}}) or {}
         self._emit({"event": "gui_event", "kind": "finished", "state": state,
-                    "self_report_accepted": False, "audit": audit})
+                    "self_report_accepted": False, "audit": audit,
+                    "branch_evidence": review.get("branch_evidence")})
         return state
+
+    def speak(self, text: str) -> dict:
+        """语音下行入口：服务地址由配置注入，输出仍是可取消的片段。"""
+
+        out = self.adapters["tts"].produce({"text": text}) or {}
+        chunks = out.get("speech_stream") or []
+        self._emit({"event": "gui_event", "kind": "speech", "chunks": len(chunks)})
+        return {"ok": True, "speech_stream": chunks}
 
     # ---- 降级：逐个把槽标为 degraded / absent ----
     def degrade(self, slot: str, status: str) -> dict:

@@ -102,6 +102,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": False,
         # real=真机适配器；mock=空实现（装配自检/降级演练）
         "profile": "real",
+        # 每个可注入槽的 OpenAI 兼容服务地址（槽名由 spec/slots.yaml 声明）。
+        # 形如 {"backbone": {"base_url": "http://127.0.0.1:8080", "model": "local-model"}}；
+        # 留空则该槽保持默认适配器并显式降级留标记。
+        "services": {},
     },
     "ui": {
         "theme": "dark",
@@ -286,6 +290,44 @@ def set_value(path: str, value: Any) -> dict[str, Any]:
         node[parts[-1]] = value
 
     return update(_mutate)
+
+
+# --------------------------------------------------------------------------- #
+# 槽位服务地址（gui_runtime.services）：地址是运行时配置，槽名来自契约
+# --------------------------------------------------------------------------- #
+
+
+def normalize_gui_services(submitted: Any, allowed_slots: set[str]) -> dict:
+    """校验并规范化服务地址映射；api_key 留空表示不修改（设置页不回显）。"""
+
+    if not isinstance(submitted, dict):
+        raise ValueError("gui_runtime.services 必须是对象")
+    stored = get("gui_runtime.services", {}) or {}
+    stored = stored if isinstance(stored, dict) else {}
+    cleaned: dict[str, dict] = {}
+    for slot, value in submitted.items():
+        if slot not in allowed_slots:
+            raise ValueError(f"未注册的服务槽位: {slot}")
+        if isinstance(value, str):
+            value = {"base_url": value}
+        if not isinstance(value, dict):
+            raise ValueError(f"服务配置必须是对象或地址字符串: {slot}")
+        old = stored.get(slot)
+        old = old if isinstance(old, dict) else {}
+        item = {"base_url": str(value.get("base_url") or "").strip().rstrip("/"),
+                "model": str(value.get("model") or "").strip()}
+        # 设置页不回显 api_key，留空时从最新存储值补回
+        item["api_key"] = str(value.get("api_key") or "") or str(old.get("api_key") or "")
+        if value.get("timeout") not in (None, ""):
+            try:
+                item["timeout"] = max(1.0, min(float(value["timeout"]), 120.0))
+            except (TypeError, ValueError):
+                raise ValueError(f"超时必须是数值: {slot}")
+        base = item["base_url"]
+        if base and not (base.startswith("http://") or base.startswith("https://")):
+            raise ValueError(f"服务地址必须以 http:// 或 https:// 开头: {slot}")
+        cleaned[slot] = item
+    return cleaned
 
 
 # --------------------------------------------------------------------------- #
@@ -591,6 +633,12 @@ def public_config(include_secrets: bool = False) -> dict[str, Any]:
     sudo["has_password"] = bool(sudo.get("ciphertext"))
     for key in ("key", "iv", "ciphertext"):
         sudo.pop(key, None)
+    services = (config.setdefault("gui_runtime", {}).get("services") or {})
+    if isinstance(services, dict):
+        for item in services.values():
+            if isinstance(item, dict) and item.get("api_key"):
+                item["api_key"] = ""
+                item["has_api_key"] = True
     for item in config.get("vault", []) or []:
         if not isinstance(item, dict):
             continue

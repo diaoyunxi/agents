@@ -43,6 +43,7 @@ function paintAll() {
   paintParams();
   paintCompression();
   paintGuiMode();
+  paintGuiServices();
   paintSudo();
   paintSys();
 }
@@ -420,6 +421,56 @@ document.getElementById('saveGuiMode').onclick = async function () {
     } });
     await reload();
     markSaved('实时桌面模式设置已保存');
+    toast('已保存并立即生效', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+};
+
+/* ---------- 槽位服务地址（槽名来自契约，地址来自运行时配置） ---------- */
+function paintGuiServices() {
+  const box = document.getElementById('guiServices');
+  if (!box) return Promise.resolve();
+  return ws.call('gui.services').then(function (r) {
+    box.innerHTML = '';
+    const slots = r.slots || [];
+    slots.forEach(function (s) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const l1 = document.createElement('label');
+      const t1 = document.createElement('span'); t1.className = 'label';
+      t1.textContent = s.slot + '（' + (s.loop || '') + '）';
+      const url = document.createElement('input');
+      url.id = 'gsUrl_' + s.slot;
+      url.value = s.base_url || '';
+      url.placeholder = 'http://127.0.0.1:8080';
+      l1.appendChild(t1); l1.appendChild(url);
+      const l2 = document.createElement('label');
+      const t2 = document.createElement('span'); t2.className = 'label';
+      t2.textContent = '模型别名（可选）';
+      const model = document.createElement('input');
+      model.id = 'gsModel_' + s.slot;
+      model.value = s.model || '';
+      model.placeholder = 'local-model';
+      l2.appendChild(t2); l2.appendChild(model);
+      row.appendChild(l1); row.appendChild(l2);
+      box.appendChild(row);
+    });
+    window.guiServiceSlots = slots.map(function (s) { return s.slot; });
+  }).catch(function (e) {
+    box.textContent = '服务清单读取失败：' + (e.message || e);
+  });
+}
+
+document.getElementById('saveGuiServices').onclick = async function () {
+  const services = {};
+  (window.guiServiceSlots || []).forEach(function (slot) {
+    const u = document.getElementById('gsUrl_' + slot);
+    const m = document.getElementById('gsModel_' + slot);
+    services[slot] = { base_url: u ? u.value.trim() : '', model: m ? m.value.trim() : '' };
+  });
+  try {
+    await ws.call('config.put', { gui_runtime: { services: services } });
+    await reload();
+    markSaved('槽位服务地址已保存');
     toast('已保存并立即生效', 'ok');
   } catch (err) { toast(err.message, 'err'); }
 };

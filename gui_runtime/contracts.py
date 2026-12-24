@@ -93,6 +93,13 @@ class Contracts:
     def known_limitations(self) -> list[tuple[str, list[str]]]:
         return [(m.get("slot", ""), list(m.get("known_limitations") or [])) for m in self.manifests]
 
+    def service_slots(self) -> list[dict]:
+        """可由运行时配置注入服务地址的槽；槽名来自契约，不写死在核心代码。"""
+
+        return [{"slot": s["slot"], "loop": s.get("loop"), "adapter": s["service_adapter"],
+                 "requires_continuous_stream": bool(s.get("requires_continuous_stream"))}
+                for s in self.slots if s.get("service_adapter")]
+
     # ---- 校验 ----
     def validate(self) -> None:
         versions = {self.data[n].get("schema_version") for n in SPEC_FILES}
@@ -215,5 +222,6 @@ class Contracts:
                 m = dict(m, status="degraded")
             out.append({"slot": s["slot"], "loop": s["loop"], "adapter": adapter,
                         "manifest": m, "status": s.get("status", "available"),
+                        "service_adapter": s.get("service_adapter"),
                         "async_bypass": bool(s.get("async_bypass"))})
         return out

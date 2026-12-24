@@ -17,6 +17,7 @@ slots:
     adapter: gui_runtime.adapters.mock:NullAudioStream
     status: available
     real_adapter: gui_runtime.adapters.real:RealAudioStream
+    service_adapter: gui_runtime.adapters.llama:LlamaAudioStream
     requires_continuous_stream: true
   - slot: tokenize
     loop: fast
@@ -33,6 +34,7 @@ slots:
     adapter: gui_runtime.adapters.mock:NullBackbone
     status: available
     real_adapter: gui_runtime.adapters.real:RealBackbone
+    service_adapter: gui_runtime.adapters.llama:LlamaBackbone
     requires_continuous_stream: true
   - slot: fast_gate
     loop: fast
@@ -49,6 +51,7 @@ slots:
     status: available
     requires_continuous_stream: false
     async_bypass: true
+    service_adapter: gui_runtime.adapters.llama:LlamaGrounding
   - slot: executor
     loop: fast
     provides: [execution_report]
@@ -64,6 +67,7 @@ slots:
     adapter: gui_runtime.adapters.mock:NullTTS
     status: available
     real_adapter: gui_runtime.adapters.real:RealTTS
+    service_adapter: gui_runtime.adapters.llama:LlamaTTS
     requires_continuous_stream: true
   - slot: overlay
     loop: fast
@@ -87,6 +91,7 @@ slots:
     adapter: gui_runtime.adapters.mock:NullPlanner
     status: available
     requires_continuous_stream: false
+    service_adapter: gui_runtime.adapters.llama:LlamaPlanner
   - slot: reviewer
     loop: slow
     provides: [branch_evidence]
@@ -94,6 +99,7 @@ slots:
     adapter: gui_runtime.adapters.mock:NullReviewer
     status: available
     requires_continuous_stream: false
+    service_adapter: gui_runtime.adapters.llama:LlamaReviewer
   - slot: async_audit
     loop: offline
     provides: [trajectory_audit]

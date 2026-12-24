@@ -111,6 +111,28 @@ class GUIBridge:
                 "known_limitations": self._contracts.known_limitations(),
                 "pending_ask": cid in self._pending_ask}
 
+    def speak(self, cid: str, text: str) -> dict:
+        rt = self._runtime(cid)
+        if not rt:
+            return {"ok": False, "reason": "模式未启动"}
+        return rt.speak(text)
+
+    def services(self) -> dict:
+        """网页设置用的服务地址清单：槽名来自契约，地址来自运行时配置。"""
+
+        import config
+        stored = config.get("gui_runtime.services", {}) or {}
+        items = []
+        for item in self._contracts.service_slots():
+            raw = stored.get(item["slot"]) if isinstance(stored, dict) else None
+            if isinstance(raw, str):
+                raw = {"base_url": raw}
+            raw = raw if isinstance(raw, dict) else {}
+            items.append({**item, "base_url": str(raw.get("base_url") or ""),
+                          "model": str(raw.get("model") or ""),
+                          "has_api_key": bool(raw.get("api_key"))})
+        return {"slots": items}
+
     def inject_model_stream(self, cid: str, fn: Any) -> None:
         rt = self._runtime(cid)
         if rt:
