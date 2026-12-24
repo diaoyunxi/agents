@@ -45,6 +45,9 @@ prompt_toolkit,setuptools`）；因 `pydantic-core` 的 Rust 扩展在 32 位 AR
 `p4a.extra_args` 另加 `--skip-prebuilt`，跳过 Android 平台 wheel 探测。
 只列 Android 上能交叉编译或纯 Python 的包。因此：
 
+- 移动端 WebView 形态不提供 pywebview 透明置顶 overlay 窗口；实时桌面模式在
+  Android 上即使开启，也应按契约把 overlay 槽标为 `absent` 并留降级标记，
+  网页端「正在进行」浮层仍可用。
 - 桌面专属能力不进 APK：`pywebview` 内置窗口、`comtypes` / `computer_use` Windows UIA、
   实时桌面模式的真机采集与输入投递、以及每对话一个 agent **子进程**（Android 上
   `sys.executable` 不代表可执行的 Python）。这些槽在 Android 上应视为显式降级。

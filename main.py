@@ -103,7 +103,7 @@ def _serve_with_window(host: str, port: int, url: str) -> None:
             print("[内置窗口] 服务未在 20 秒内就绪，请查看启动日志；地址: " + url)
             return
         try:
-            ok = open_window(url)
+            ok = open_window(url, overlay=True)
         except KeyboardInterrupt:
             ok = True
         if not ok:

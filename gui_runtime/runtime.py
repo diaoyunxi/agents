@@ -177,10 +177,18 @@ class Runtime:
             result.update({"held": True, "summary": decision.summary, "record": decision.record,
                            "ask": True})
             self._emit({"event": "gui_event", "kind": "ask", "summary": decision.summary,
-                        "record": decision.record, "decision": decision.decision})
+                        "record": decision.record, "decision": decision.decision,
+                        "x": (converted[0] if converted else action.get("x")),
+                        "y": (converted[1] if converted else action.get("y")),
+                        "type": action.get("type"), "phase": action.get("phase"),
+                        "ts_ref": action.get("ts_ref")})
             return result
         if decision.decision == "DENY":
-            self._emit({"event": "gui_event", "kind": "deny", "reason": decision.reason})
+            self._emit({"event": "gui_event", "kind": "deny", "reason": decision.reason,
+                        "x": (converted[0] if converted else action.get("x")),
+                        "y": (converted[1] if converted else action.get("y")),
+                        "type": action.get("type"), "phase": action.get("phase"),
+                        "ts_ref": action.get("ts_ref")})
             result["ok"] = False
             return result
 
@@ -211,9 +219,16 @@ class Runtime:
                           final_result=self._final_state,
                           instruction_version=self.board.read("instruction_version", "fast"),
                           task_id=self.board.read("task_id", "fast"))
+        # 显示旁路：坐标 / 时序 / 闸判定随动作一起下发，供 overlay 高亮与轨迹渲染。
+        # 只读广播，不参与闸判定、不计入快回路关键路径（每步实时反馈不进关键回路）。
         self._emit({"event": "gui_event", "kind": "action", "phase": block.phase,
                     "type": block.type, "decision": decision.decision,
-                    "report": report, "ts": block.ts})
+                    "report": report, "ts": block.ts,
+                    "x": block.x, "y": block.y, "ts_ref": block.ts_ref,
+                    "task_id": block.task_id,
+                    "instruction_version": block.instruction_version,
+                    "converted": bool(converted), "degraded": bool(self.degraded_marks),
+                    "ask": False})
         result["report"] = report
         return result
 

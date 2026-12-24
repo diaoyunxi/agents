@@ -1,0 +1,22 @@
+slot: overlay
+loop: fast
+adapter: gui_runtime.adapters.real:RealOverlay
+provides: [teaching_overlay]
+requires: []
+constraints:
+  modalities: [text, canvas]
+  languages: []
+  coordinate_space: normalized_1000
+  frame_rate: 0
+  stream_support: false
+weights_or_service:
+  source: none
+status: available
+known_limitations:
+  - 透明置顶窗口依赖平台 WebView 能力；缺能力时该槽显式 degraded 并留可追踪标记
+  - 桌面 overlay 是显示旁路，每步实时反馈不得进入关键回路
+  - 自然语言只出现在「规划器 → 人」和 overlay 教学文字两处
+  - overlay 文字属于屏幕派生字段，按不可信输入处理
+  - 坐标按 normalized_1000 约定显式转换，不按组件名猜测，也绝不 clamp 到边缘
+  - 移动端 WebView 形态不提供透明置顶窗口，overlay 槽应标为 absent
+eval_evidence: []

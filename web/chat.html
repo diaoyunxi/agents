@@ -101,7 +101,10 @@
     <button class="danger" id="guiStop">停止</button>
     <button class="ghost" id="guiClose">关闭</button>
   </div>
-  <video id="guiVideo" autoplay muted playsinline></video>
+  <div class="gui-video-wrap">
+    <video id="guiVideo" autoplay muted playsinline></video>
+    <canvas id="guiHighlight" class="gui-highlight"></canvas>
+  </div>
   <div class="gui-controls">
     <input id="guiGoal" placeholder="目标描述（交给主干生成结构化动作块）">
     <button class="primary" id="guiRun">执行一步</button>
@@ -111,9 +114,18 @@
   <div class="hint">屏幕与麦克风需浏览器授权；鼠标移动、Esc、停止键随时抢占。此面板事件不写入对话记录。</div>
 </aside>
 
+<div class="gui-busy" id="guiBusy" style="display:none">
+  <div class="gui-busy-head" id="guiBusyHead">
+    <span class="gui-busy-dot"></span><span id="guiBusyTitle">正在进行</span>
+    <span class="grow"></span><button class="ghost" id="guiBusyClose" title="隐藏浮层">×</button>
+  </div>
+  <div class="gui-busy-body" id="guiBusyText">等待动作…</div>
+</div>
+
 <script src="/static/js/common.js"></script>
 <script src="/static/js/ws.js"></script>
 <script src="/static/js/chat.js"></script>
+<script src="/static/js/gui_highlight.js"></script>
 <script src="/static/js/gui_mode.js"></script>
 </body>
 </html>

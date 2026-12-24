@@ -64,6 +64,10 @@ class GUIBridge:
         rt = self._runtime(cid)
         if not rt:
             return {"ok": False, "reason": "模式未启动"}
+        # 回传命令的 ts_ref 由该会话的统一时钟分配，客户端不伪造时间；
+        # 过期命令在运行时与客户端执行器两处直接丢弃。
+        if action.get("ts_ref") is None:
+            action = {**action, "ts_ref": rt.clock.now()}
         out = rt.step(action, **kw)
         if out.get("ask"):
             self._pending_ask[cid] = action

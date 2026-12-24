@@ -70,6 +70,7 @@ slots:
     provides: [teaching_overlay]
     requires: []
     adapter: gui_runtime.adapters.mock:NullOverlay
+    real_adapter: gui_runtime.adapters.real:RealOverlay
     status: available
     requires_continuous_stream: false
   - slot: sync_evidence

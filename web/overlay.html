@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Agents Overlay</title>
+<style>
+  /* 透明置顶窗口：只画高亮与状态，不拦截任何输入 */
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%;
+               background: transparent; overflow: hidden;
+               pointer-events: none; user-select: none; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #bar { position: fixed; left: 50%; top: 18px; transform: translateX(-50%);
+         padding: 7px 16px; border: 1px solid #6fb3ff; border-radius: 999px;
+         background: rgba(13, 16, 21, .82); color: #e8f1ff;
+         font: 13px/1.2 system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+         letter-spacing: .03em; white-space: nowrap;
+         box-shadow: 0 6px 24px rgba(0,0,0,.35); }
+  #bar::before { content: ""; display: inline-block; width: 8px; height: 8px;
+                 margin-right: 8px; border-radius: 50%; background: #6fb3ff;
+                 animation: pulse 1.2s infinite; vertical-align: 1px; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+  #bar.done::before { animation: none; opacity: .5; }
+</style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="bar" style="display:none">正在进行</div>
+  <script src="/static/js/gui_highlight.js"></script>
+  <script>
+  (function () {
+    var r = window.GUIHighlight.create(document.getElementById('c'), null);
+    var bar = document.getElementById('bar');
+    window.GUIOverlay = {
+      status: function (d) {
+        bar.textContent = d.text || '正在进行';
+        bar.style.display = 'flex';
+        bar.classList.toggle('done', d.kind === 'done');
+        r.status(d.text || '正在进行', d.kind);
+      },
+      highlight: function (d) { r.apply(d); },
+      hide: function () { r.hide(); bar.style.display = 'none'; }
+    };
+  })();
+  </script>
+</body>
+</html>

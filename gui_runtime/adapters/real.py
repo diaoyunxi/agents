@@ -241,3 +241,35 @@ class RealExecutor(Adapter):
     def emergency_stop(self) -> None:
         self.stopped = True
         self.takeover = True
+
+
+class RealOverlay(Adapter):
+    """桌面 overlay 槽：透明置顶窗口的能力探测与显式降级标记。
+
+    窗口本身由主线程的 WebView 壳创建（GUI 循环必须在主线程），本适配器只
+    声明能力状态：缺平台能力时按不变量 11 显式 degraded 并留可追踪标记，
+    禁止静默假设可用。显示旁路不参与闸判定，也不计入快回路关键路径。
+    """
+
+    def __init__(self, slot, manifest, status="available", context=None):
+        super().__init__(slot, manifest, status, context)
+        self.capability = "none"
+        # 移动端 WebView 形态不提供透明置顶窗口
+        if hasattr(ctypes, "windll") and hasattr(getattr(ctypes, "windll", None), "user32"):
+            self.capability = "desktop_webview"
+        elif shutil.which("xdotool") or shutil.which("gdbus"):
+            self.capability = "desktop_webview"
+        try:
+            import webview  # noqa: F401
+        except Exception:
+            self.capability = "none"
+        if self.capability == "none":
+            self.status = "degraded"
+            self.degraded_marks.append("overlay:degraded(no_transparent_overlay)")
+        elif self.status != "available":
+            self.degraded_marks.append(f"overlay:{self.status}")
+
+    def produce(self, payload: dict) -> dict | None:
+        return {"teaching_overlay": {"capability": self.capability,
+                                     "status": self.status,
+                                     "marks": list(self.degraded_marks)}}

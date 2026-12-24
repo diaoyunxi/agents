@@ -1,5 +1,7 @@
 /* 对话页「实时桌面」模式：真机屏幕/音频采集上行、动作下行、闸判定与抢占显示。
-   共用主程序 WS 与认证；GUI 事件与对话事件流、会话文件相互隔离。 */
+   共用主程序 WS 与认证；GUI 事件与对话事件流、会话文件相互隔离。
+   进行中窗口：网页端为可拖动 HTML 浮层，桌面端为 pywebview 透明置顶 overlay；
+   两者共用 gui_highlight.js 把 begin/delta/ready 的动作目标与轨迹高亮出来。 */
 
 (function () {
   'use strict';
@@ -12,11 +14,15 @@
     audioCtx: null,
     frameTimer: null,
     frameNo: 0,
-    log: []
+    log: [],
+    desktop: false,
+    renderer: null,
+    overlayNote: false
   };
 
   function el(id) { return document.getElementById(id); }
   function convId() { try { return (typeof currentConvId !== 'undefined' && currentConvId) || ''; } catch (e) { return ''; } }
+  function api() { return (window.pywebview && window.pywebview.api) || null; }
   function note(text, kind) {
     var box = el('guiLog');
     if (!box) return;
@@ -33,6 +39,61 @@
     if (window.ws && window.ws._sendRaw) {
       window.ws._sendRaw({ op: op, conversation_id: state.cid, data: data || {} });
     }
+  }
+
+  // ---- 进行中窗口与高亮 ----
+  function initOverlay() {
+    var canvas = el('guiHighlight');
+    if (window.GUIHighlight && canvas) {
+      state.renderer = window.GUIHighlight.create(canvas, null);
+    }
+    var a = api();
+    if (a && typeof a.capability === 'function') {
+      a.capability().then(function (cap) {
+        state.desktop = !!(cap && cap.enabled);
+        if (!state.desktop) {
+          note('桌面 overlay 不可用，显示槽显式降级：' + ((cap && cap.reason) || 'unknown'), 'warn');
+          state.overlayNote = true;
+        }
+      }).catch(function () {
+        note('桌面 overlay 桥不可用，改用网页浮层（显式降级）', 'warn');
+        state.overlayNote = true;
+      });
+    }
+  }
+
+  function busy(text, kind) {
+    var box = el('guiBusy'), title = el('guiBusyTitle'), body = el('guiBusyText');
+    if (!state.desktop && box) {
+      box.style.display = 'block';
+      box.classList.toggle('done', kind === 'done');
+      box.classList.toggle('warn', kind === 'warn');
+      if (title) title.textContent = text;
+      if (body) body.textContent = text === '正在进行' ? '等待动作…' : text;
+    }
+    var a = api();
+    if (state.desktop && a && a.status) a.status(text, kind || '');
+  }
+
+  function hideBusy() {
+    var box = el('guiBusy');
+    if (box) { box.style.display = 'none'; box.classList.remove('done', 'warn'); }
+    var a = api();
+    if (state.desktop && a && a.hide) a.hide();
+    if (state.renderer) state.renderer.hide();
+  }
+
+  function pushHighlight(ev) {
+    var a = api();
+    if (state.desktop && a && a.highlight) { a.highlight(ev); return; }
+    if (state.renderer) state.renderer.apply(ev);
+  }
+
+  function endHighlight(text, kind) {
+    busy(text, kind);
+    if (state.renderer) state.renderer.hide();
+    var a = api();
+    if (state.desktop && a && a.status) a.status(text, kind || 'done');
   }
 
   function startCapture() {
@@ -108,6 +169,7 @@
         state.active = true;
         el('guiPanel').style.display = 'flex';
         el('guiModeBtn').classList.add('on');
+        busy('正在进行');
         note('模式已启动：' + r.profile + '，槽位 ' + (r.slots || []).length + ' 个');
         (r.degraded_marks || []).forEach(function (m) { note('降级标记 ' + m, 'warn'); });
         if (cfg.profile === 'real') startCapture();
@@ -118,6 +180,7 @@
     stopCapture();
     ws.call('gui.stop', { conversation_id: state.cid }).catch(function () {});
     state.active = false; state.cid = '';
+    hideBusy();
     el('guiPanel').style.display = 'none';
     el('guiModeBtn').classList.remove('on');
   }
@@ -132,7 +195,8 @@
   function runAction() {
     if (!state.active) { note('模式未启动', 'warn'); return; }
     var goal = (el('guiGoal') && el('guiGoal').value || '').trim();
-    // 共用主程序 provider 链路产出动作块，再逐个过运行时唯一闸
+    // 共用主程序 provider 链路产出动作块，再逐个过运行时唯一闸；
+    // ts_ref 由服务端统一时钟分配，客户端不伪造时间。
     ws.call('gui.model', { conversation_id: state.cid, goal: goal })
       .then(function (r) {
         note('主干产出动作块：' + r.blocks + (r.degraded ? '（显式降级）' : ''));
@@ -142,6 +206,10 @@
           .then(function () {
             return ws.call('gui.action', { conversation_id: state.cid,
               action: { type: 'move', phase: 'delta', x: 510, y: 510 } });
+          })
+          .then(function () {
+            return ws.call('gui.action', { conversation_id: state.cid,
+              action: { type: 'click', phase: 'ready', x: 510, y: 510 } });
           });
       })
       .catch(function (e) { note('动作失败：' + e.message, 'err'); });
@@ -151,12 +219,25 @@
     if (!ev.conversation_id || ev.conversation_id !== state.cid) return;
     var k = ev.kind;
     if (k === 'assembled') note('契约装配完成，降级标记 ' + (ev.degraded || []).length + ' 条');
-    else if (k === 'started') note('执行图已生成（分支独立证据核对：' + ev.branch_checked + '）');
+    else if (k === 'started') {
+      note('执行图已生成（分支独立证据核对：' + ev.branch_checked + '）');
+      busy('正在进行');
+    }
     else if (k === 'upstream') note('上行 ' + ev.stream + ' @' + Math.round(ev.ts) + 'ms', 'dim');
-    else if (k === 'action') note('动作 ' + ev.phase + '/' + ev.type + ' → 闸 ' + ev.decision + '，报告 ' + (ev.report && ev.report.ok));
-    else if (k === 'deny') note('闸拒绝：' + ev.reason, 'warn');
+    else if (k === 'action') {
+      note('动作 ' + ev.phase + '/' + ev.type + ' → 闸 ' + ev.decision + '，报告 ' + (ev.report && ev.report.ok));
+      pushHighlight(ev);
+      busy('正在进行 · ' + (ev.phase || '') + '/' + (ev.type || ''));
+    }
+    else if (k === 'deny') {
+      note('闸拒绝：' + ev.reason, 'warn');
+      pushHighlight(ev);
+      busy('闸拒绝 · ' + (ev.reason || ''), 'warn');
+    }
     else if (k === 'ask') {
       note('高危动作同步 hold：' + ev.summary, 'warn');
+      pushHighlight(ev);
+      busy('等待授权 · ' + (ev.summary || ''), 'warn');
       var box = el('guiAsk');
       if (box) {
         box.style.display = 'block';
@@ -170,15 +251,41 @@
       }
     }
     else if (k === 'degraded') note('槽位降级 ' + ev.slot + '=' + ev.status, 'warn');
-    else if (k === 'preemption') note('抢占四件事同时发生：' + ev.all_four, 'warn');
-    else if (k === 'finished') note('完成状态（只认独立证据）：' + ev.state);
-    else if (k === 'stopped') note('模式已停止', 'dim');
+    else if (k === 'preemption') {
+      note('抢占四件事同时发生：' + ev.all_four, 'warn');
+      endHighlight('已中断 · 用户抢占', 'done');
+    }
+    else if (k === 'finished') {
+      note('完成状态（只认独立证据）：' + ev.state);
+      endHighlight('已结束 · ' + ev.state, 'done');
+    }
+    else if (k === 'stopped') { note('模式已停止', 'dim'); hideBusy(); }
   }
 
   function answer(allow) {
     ws.call('gui.answer', { conversation_id: state.cid, allow: allow })
       .then(function (r) { note(allow ? '用户授权，闸放行：' + r.decision : '已拒绝动作'); })
       .catch(function (e) { note(e.message, 'err'); });
+  }
+
+  function initDraggable() {
+    var box = el('guiBusy'), head = el('guiBusyHead');
+    if (!box || !head) return;
+    var dragging = false, ox = 0, oy = 0;
+    head.addEventListener('mousedown', function (e) {
+      if (e.target.tagName === 'BUTTON') return;
+      var r = box.getBoundingClientRect();
+      box.style.transform = 'none'; box.style.left = r.left + 'px'; box.style.top = r.top + 'px';
+      ox = e.clientX - r.left; oy = e.clientY - r.top; dragging = true;
+    });
+    document.addEventListener('mousemove', function (e) {
+      if (!dragging) return;
+      box.style.left = (e.clientX - ox) + 'px';
+      box.style.top = (e.clientY - oy) + 'px';
+    });
+    document.addEventListener('mouseup', function () { dragging = false; });
+    var x = el('guiBusyClose');
+    if (x) x.onclick = function () { box.style.display = 'none'; };
   }
 
   function init() {
@@ -198,6 +305,8 @@
     ws.call('config.get').then(function (cfg) {
       window.guiModeConfig = cfg.gui_runtime || { enabled: false, profile: 'real' };
     }).catch(function () {});
+    initOverlay();
+    initDraggable();
   }
 
   window.GUIMode = { init: init, state: state };
