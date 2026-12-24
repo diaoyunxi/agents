@@ -58,10 +58,13 @@
 
 ## 打包与 CI
 
-- `linux-deb.yml`：Linux DEB，amd64 / arm64
-- `windows.yml`：Windows 免安装 zip，amd64 / arm64
+- `windows.yml`：Windows 安装式 exe，amd64 / arm64
+- `linux-deb.yml`：Linux 桌面应用 DEB，amd64 / arm64
 - `android-apk.yml`：Android ARM APK，arm64-v8a / armeabi-v7a（见 [doc/17](doc/17-安卓ARM-APK打包.md)）
 - `ci.yml`：单元测试
+
+Windows exe 与 Linux DEB 都从应用菜单 / 快捷方式启动，自带窗口显示 Web UI，
+不是只起服务；形态与依赖见 [doc/18-桌面应用打包.md](doc/18-桌面应用打包.md)。
 
 ## 实时桌面模式
 

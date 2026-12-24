@@ -2,6 +2,8 @@ name: Linux DEB (AMD64 / ARM64)
 
 # 一个 workflow 内两条架构线：amd64 跑 x64 runner，arm64 跑原生 ARM runner，
 # 不做 QEMU 交叉构建，venv 里的平台 wheel 与目标架构天然一致。
+# DEB 是带 .desktop 入口、图标与内置 WebView 窗口的独立桌面应用，
+# 不是只起服务的命令行脚本；窗口依赖列为 Depends 而非 Recommends。
 on:
   push:
     branches: [master]
@@ -55,9 +57,11 @@ jobs:
           ST="$RUNNER_TEMP/agents-deb"
           LIB="$ST/usr/lib/agents"
           BIN="$ST/usr/bin"
+          APPS="$ST/usr/share/applications"
+          ICONS="$ST/usr/share/icons/hicolor/256x256/apps"
           DIST="$GITHUB_WORKSPACE/dist"
           rm -rf "$ST" "$DIST"
-          mkdir -p "$LIB" "$BIN" "$ST/DEBIAN" "$DIST"
+          mkdir -p "$LIB" "$BIN" "$APPS" "$ICONS" "$ST/DEBIAN" "$DIST"
 
           # 源码（不含 .git / CI 文件）
           git archive --format=tar HEAD | tar -xm -C "$LIB"
@@ -76,9 +80,15 @@ jobs:
 
           # 程序目录运行时要写 config.json / chat/ / .worker_state/，/usr/lib 只读，
           # 因此启动脚本首次把程序目录复制到用户可写的数据目录再运行。
+          # 桌面入口走默认形态：前台服务线程 + 内置 WebView 窗口，关窗即退出；
+          # --service 是无窗口纯服务口子（供 daemon / 无桌面环境使用）。
           printf '%s\n' \
             '#!/bin/sh' \
             'DATA="${XDG_DATA_HOME:-$HOME/.local/share}/agents"' \
+            'if [ "$1" = "--service" ]; then' \
+            '  shift' \
+            '  export AGENTS_NO_BROWSER=1' \
+            'fi' \
             'if [ ! -f "$DATA/main.py" ]; then' \
             '  mkdir -p "$DATA"' \
             '  cp -a /usr/lib/agents/. "$DATA/"' \
@@ -88,6 +98,11 @@ jobs:
             > "$BIN/agents"
           chmod 755 "$BIN/agents"
 
+          # 桌面应用入口与图标：从应用菜单 / 启动器点开就是完整应用窗口
+          cp packaging/linux/agents.desktop "$APPS/agents.desktop"
+          cp packaging/agents.png "$ICONS/agents.png"
+          chmod 644 "$APPS/agents.desktop" "$ICONS/agents.png"
+
           printf '%s\n' \
             'Package: agents' \
             "Version: $V" \
@@ -95,26 +110,43 @@ jobs:
             'Priority: optional' \
             "Architecture: $A" \
             'Maintainer: diaoyunxi <diaoyunxi3878@outlook.com>' \
-            'Depends: python3 (>= 3.12)' \
-            'Recommends: libwebkit2gtk-4.1-0, gir1.2-webkit2-4.1, python3-gi' \
+            'Depends: python3 (>= 3.12), libwebkit2gtk-4.1-0, gir1.2-webkit2-4.1, python3-gi' \
+            'Recommends: xdg-utils' \
             'Homepage: https://github.com/diaoyunxi/agents' \
-            'Description: Agents - local AI agent workbench' \
-            ' Python backend with Web UI, per-conversation agent workers,' \
-            ' code-based context compression, secret vault and MCP tools.' \
+            'Description: Agents - local AI agent desktop application' \
+            ' Desktop app with a built-in WebView window, per-conversation agent' \
+            ' workers, code-based context compression, secret vault and MCP tools.' \
             > "$ST/DEBIAN/control"
+          # 安装后刷新桌面数据库与图标缓存（工具缺失时不阻断安装）
+          printf '%s\n' \
+            '#!/bin/sh' \
+            'set -e' \
+            'if command -v update-desktop-database >/dev/null 2>&1; then' \
+            '  update-desktop-database /usr/share/applications || true' \
+            'fi' \
+            'if command -v gtk-update-icon-cache >/dev/null 2>&1; then' \
+            '  gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true' \
+            'fi' \
+            'exit 0' \
+            > "$ST/DEBIAN/postinst"
           # 部分环境 umask 会得到 0777，dpkg-deb 要求 control 目录 <= 0775
-          chmod 755 "$ST/DEBIAN" "$LIB" "$BIN"
+          chmod 755 "$ST/DEBIAN" "$LIB" "$BIN" "$APPS" "$ICONS"
+          chmod 755 "$ST/DEBIAN/postinst"
           chmod 644 "$ST/DEBIAN/control"
 
           dpkg-deb --root-owner-group --build "$ST" "$DIST/agents_${V}_${A}.deb"
           dpkg-deb -I "$DIST/agents_${V}_${A}.deb" | grep -E 'Package|Version|Architecture|Depends'
-          dpkg-deb -c "$DIST/agents_${V}_${A}.deb" | grep -E 'usr/bin/agents|usr/lib/agents/main.py'
+          dpkg-deb -c "$DIST/agents_${V}_${A}.deb" | grep -E 'usr/bin/agents|usr/lib/agents/main.py|usr/share/applications/agents.desktop|hicolor/256x256/apps/agents.png'
+          # .desktop 与启动脚本一致性检查
+          grep -q '^Exec=/usr/bin/agents$' "$APPS/agents.desktop"
+          grep -q '^Terminal=false$' "$APPS/agents.desktop"
+          grep -q -- '--service' "$BIN/agents"
 
       - name: 依赖冒烟检查
         shell: bash
         run: |
           "$RUNNER_TEMP/agents-deb/usr/lib/agents/venv/bin/python" -c \
-            "import fastapi, uvicorn, httpx, mcp, webview; print('deps ok')"
+            "import fastapi, uvicorn, httpx, mcp, webview, gi; print('deps ok')"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4

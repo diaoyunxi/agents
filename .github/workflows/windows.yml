@@ -1,7 +1,8 @@
 name: Windows (AMD64 / ARM64)
 
-# 一个 workflow 内两条架构线：x64 与原生 ARM64 runner 各产一份免安装 zip，
-# 包内自带与架构一致的 Python embeddable 运行时，解压即用。
+# 一个 workflow 内两条架构线：x64 与原生 ARM64 runner 各产一份安装式 exe。
+# exe 内自带与架构一致的 Python embeddable 运行时与完整源码，安装后从
+# 开始菜单 / 桌面快捷方式启动（前台服务 + 内置 WebView 窗口），不是只起服务。
 on:
   push:
     branches: [master]
@@ -11,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # 打 tag 时把 zip 附加到 Release
+  contents: write   # 打 tag 时把 exe 附加到 Release
 
 jobs:
   build:
@@ -42,7 +43,7 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "构建版本: $v"
 
-      - name: 组装便携包
+      - name: 组装应用目录
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -121,6 +122,7 @@ jobs:
             # 5. 启动脚本：解压目录可写，config.json / chat/ / 快照都落在包内
             $launcher = @(
               '@echo off',
+              'cd /d "%~dp0"',
               '"%~dp0python\python.exe" "%~dp0main.py" %*'
             )
             Set-Content -LiteralPath (Join-Path $pkg 'agents.cmd') -Value $launcher -Encoding ascii
@@ -140,30 +142,74 @@ jobs:
               Write-Host '::warning::webview 在无桌面 runner 上导入失败，仅影响内置窗口（程序会降级为打印地址）'
             }
 
-            # 7. 打包
-            $name = "agents-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}.zip"
-            $out = Join-Path $dist $name
-            $items = @(Get-ChildItem -LiteralPath $pkg -Force | ForEach-Object { $_.FullName })
-            if (-not $items.Count) { throw '待打包目录为空' }
-            Compress-Archive -LiteralPath $items -DestinationPath $out -CompressionLevel Optimal
-            if (-not (Test-Path -LiteralPath $out)) { throw 'Compress-Archive 未产出 zip' }
-            Write-Host "产物: $out ($((Get-Item $out).Length) bytes)"
+            # 7. 目录完整性校验（exe 由下一步 NSIS 编译，这里不压缩）
+            $must = @('main.py', 'app.py', 'agents.cmd', 'python\python.exe', 'web\index.html')
+            foreach ($rel in $must) {
+              if (-not (Test-Path -LiteralPath (Join-Path $pkg $rel))) { throw "应用目录缺少 $rel" }
+            }
+            $n = @(Get-ChildItem -LiteralPath $pkg -Recurse -File).Count
+            Write-Host "应用目录就绪: $pkg ($n 个文件)"
           }
           catch {
-            Write-Host "::error::组装便携包失败: $($_.Exception.Message)"
+            Write-Host "::error::组装应用目录失败: $($_.Exception.Message)"
             Write-Host "::error::位置: $($_.InvocationInfo.PositionMessage)"
             exit 1
           }
+
+      - name: 编译 exe 安装器
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $pkg = Join-Path $env:RUNNER_TEMP 'agents-pkg'
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          $nsi = Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\installer.nsi'
+          $icon = Join-Path $env:GITHUB_WORKSPACE 'packaging\agents.ico'
+          $name = "agents-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}.exe"
+          $out = Join-Path $dist $name
+
+          $makensis = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
+            (Join-Path $env:ProgramFiles 'NSIS\makensis.exe'),
+            'C:\Program Files (x86)\NSIS\makensis.exe'
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          if (-not $makensis) {
+            Write-Host '未找到 NSIS，尝试通过 chocolatey 安装'
+            & choco install nsis -y --no-progress 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'choco-nsis.log')
+            $makensis = @(
+              (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
+              (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
+            ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          }
+          if (-not $makensis) { throw 'makensis 不可用，无法编译 exe 安装器' }
+          Write-Host "makensis: $makensis"
+
+          $nsiArgs = @(
+            "/DPKG_DIR=$pkg",
+            "/DOUT=$out",
+            "/DVERSION=${{ steps.ver.outputs.version }}",
+            "/DARCH=${{ matrix.arch }}",
+            "/DICON=$icon",
+            $nsi
+          )
+          $nsiLog = Join-Path $env:RUNNER_TEMP 'agents-nsis.log'
+          & $makensis @nsiArgs 2>&1 | Tee-Object -FilePath $nsiLog
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content -LiteralPath $nsiLog -Tail 40 | ForEach-Object { Write-Host "::error::$_" }
+            throw "makensis 编译失败（exit $LASTEXITCODE）"
+          }
+          if (-not (Test-Path -LiteralPath $out)) { throw 'makensis 未产出 exe' }
+          Write-Host "产物: $out ($((Get-Item $out).Length) bytes)"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
           name: agents-windows-${{ matrix.arch }}
-          path: dist/*.zip
+          path: dist/*.exe
           if-no-files-found: error
 
       - name: 附加到 Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: dist/*.exe

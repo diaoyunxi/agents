@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Agents
+GenericName=AI Agent Workbench
+Comment=Local AI agent workbench with built-in WebView window
+Exec=/usr/bin/agents
+Icon=agents
+Terminal=false
+Categories=Utility;Development;
+StartupNotify=true
+StartupWMClass=Agents
+Keywords=AI;Agent;LLM;
