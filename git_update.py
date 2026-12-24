@@ -17,6 +17,8 @@ import threading
 import time
 from pathlib import Path
 
+import release_update
+
 BASE_DIR = Path(__file__).resolve().parent
 UPDATER = BASE_DIR / "updater.py"
 RESULT_FILE = BASE_DIR / ".updater_result.json"
@@ -149,8 +151,13 @@ def info(force_fetch: bool = False) -> dict:
         "fetched": False,
         "error": "",
         "updating": _updating,
+        "update_kind": "git",
     }
     if not is_repo():
+        # 桌面安装包不含 .git：改走 Release 资产更新；源码目录没有版本清单时
+        # 仍返回原来的错误，避免把规格混进提示词/核心代码。
+        if release_update.manifest() is not None:
+            return release_update.info(force=force_fetch, updating=_updating)
         result["error"] = "当前目录不是 Git 仓库，无法自动更新"
         return result
     result["is_repo"] = True
@@ -236,8 +243,11 @@ def _server_port() -> int:
         return 6573
 
 
-def start_update(delay: float = 2.0) -> dict:
-    """以分离进程方式启动 updater.py；调用方应在返回后自行退出。"""
+def start_update(delay: float = 2.0, release_asset: dict | None = None) -> dict:
+    """以分离进程方式启动 updater.py；调用方应在返回后自行退出。
+
+    release_asset 由 release_update.prepare() 给出，非空时走安装包替换分支。
+    """
     global _updating
     with _state_lock:
         if _updating:
@@ -258,6 +268,11 @@ def start_update(delay: float = 2.0) -> dict:
         "--port", str(_server_port()),
         "--delay", str(delay),
     ]
+    if release_asset:
+        cmd += ["--mode", "release", "--asset", str(release_asset["path"])]
+        if release_asset.get("launcher"):
+            cmd += ["--launcher", str(release_asset["launcher"])]
+        cmd += ["--tag", str(release_asset.get("tag") or "")]
     with open(LOG_FILE, "a", encoding="utf-8") as log_handle:
         log_handle.write("\n===== {} 触发更新 (old_pid={}) =====\n".format(
             time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))

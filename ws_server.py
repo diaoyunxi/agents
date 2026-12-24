@@ -1378,9 +1378,26 @@ class OperationDispatcher:
     async def _update_apply(self, conn: "Connection", data: dict) -> dict:
         import os
         import threading
-        result = await asyncio.to_thread(git_update.start_update)
+
+        import release_update
+
+        # 桌面安装包形态（无 .git）先下载好 Release 资产，再交给独立更新器安装
+        asset = None
+        if not git_update.is_repo() and release_update.manifest() is not None:
+            try:
+                asset = await asyncio.to_thread(release_update.prepare)
+            except ValueError as exc:
+                raise ValueError(str(exc))
+        result = await asyncio.to_thread(git_update.start_update, 2.0, asset)
         if not result.get("ok"):
             raise ValueError(result.get("message", "更新失败"))
+        # 硬退出前先回收每对话 worker，避免留下孤儿进程
+        sup = self._tm.supervisor
+        if sup is not None:
+            try:
+                await sup.shutdown_all()
+            except Exception:  # noqa: BLE001 - 关停失败不阻塞更新
+                pass
         threading.Timer(2.0, lambda: os._exit(0)).start()
         return result
 

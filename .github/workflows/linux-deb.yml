@@ -67,6 +67,16 @@ jobs:
           git archive --format=tar HEAD | tar -xm -C "$LIB"
           rm -rf "$LIB/.github"
 
+          # 桌面端版本清单：无 .git 形态靠它查 GitHub Release 资产更新
+          printf '%s\n' \
+            '{' \
+            "  \"version\": \"$V\"," \
+            '  "platform": "linux",' \
+            "  \"arch\": \"$A\"," \
+            "  \"asset_name\": \"agents_${V}_${A}.deb\"," \
+            '  "repo": "diaoyunxi/agents"' \
+            '}' > "$LIB/app_version.json"
+
           # 自带 venv：sys.executable 语义不变，worker 子进程仍能 spawn
           # --system-site-packages 让 venv 看见系统 apt 的 gi（WebView 内核）
           python3 -m venv --system-site-packages "$LIB/venv"
@@ -89,8 +99,8 @@ jobs:
             '  shift' \
             '  export AGENTS_NO_BROWSER=1' \
             'fi' \
-            'if [ ! -f "$DATA/main.py" ]; then' \
-            '  mkdir -p "$DATA"' \
+            'mkdir -p "$DATA"' \
+            'if [ ! -f "$DATA/app_version.json" ] || ! cmp -s /usr/lib/agents/app_version.json "$DATA/app_version.json"; then' \
             '  cp -a /usr/lib/agents/. "$DATA/"' \
             'fi' \
             'cd "$DATA" || exit 1' \
@@ -141,6 +151,9 @@ jobs:
           grep -q '^Exec=/usr/bin/agents$' "$APPS/agents.desktop"
           grep -q '^Terminal=false$' "$APPS/agents.desktop"
           grep -q -- '--service' "$BIN/agents"
+          grep -q 'app_version.json' "$BIN/agents"
+          grep -q '"platform": "linux"' "$LIB/app_version.json"
+          "$LIB/venv/bin/python" -c "import json; d=json.load(open('$LIB/app_version.json')); assert d['version'] and d['arch'] and d['asset_name']"
 
       - name: 依赖冒烟检查
         shell: bash

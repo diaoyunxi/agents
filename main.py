@@ -139,6 +139,8 @@ def _serve(host: str, port: int, url: str) -> None:
 
 
 def main() -> None:
+    if os.environ.get("AGENTS_UPDATED"):
+        print("[自更新] 已完成更新，恢复内置窗口")
     # python3 main.py -h|--help -> 查看用法
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
         _print_usage()

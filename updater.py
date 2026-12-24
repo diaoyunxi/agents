@@ -176,23 +176,47 @@ def _wait_http(port: int, timeout: float) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def _launch(cwd: Path, log_path: Path) -> "subprocess.Popen[bytes]":
-    """拉起新的 Web 服务进程（Windows 上以可见控制台显式启动，Linux 前台运行）。"""
+def _launch(cwd: Path, log_path: Path, launcher: str = "") -> "subprocess.Popen[bytes]":
+    """拉起新的应用进程；桌面形态恢复内置窗口，不再屏蔽浏览器模式。
+
+    launcher 是系统启动脚本（Linux 安装脚本用它触发代码副本同步），为空则用
+    当前解释器直接跑 main.py。
+    """
     env = dict(os.environ)
-    env["AGENTS_NO_BROWSER"] = "1"       # 重启时不要再自动弹出浏览器
+    env.pop("AGENTS_NO_BROWSER", None)   # 内置窗口是桌面应用主界面，重启必须恢复
     env["AGENTS_UPDATED"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    handle = open(log_path, "a", encoding="utf-8")
-    return subprocess.Popen(
-        [sys.executable, str(cwd / "main.py")],
-        cwd=str(cwd),
-        env=env,
-        stdout=handle,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        creationflags=_foreground_flags(),
-    )
+    cmd = [launcher] if launcher else [sys.executable, str(cwd / "main.py")]
+    with open(log_path, "a", encoding="utf-8") as handle:
+        return subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            creationflags=_foreground_flags(),
+        )
+
+
+def _install_release(asset: Path, cwd: Path, log_path: Path) -> tuple[bool, str]:
+    """安装 Release 资产；平台差异只在安装命令，判定仍由模型外程序执行。"""
+
+    if not asset.is_file():
+        return False, "资产文件不存在：{}".format(asset)
+    if os.name == "nt":
+        # NSIS 静默安装；不传 /D= 以沿用安装器默认目录（避免路径含空格被加引号）
+        cmd = [str(asset), "/S"]
+    elif hasattr(os, "geteuid") and os.geteuid() == 0:
+        cmd = ["dpkg", "-i", str(asset)]
+    else:
+        cmd = ["pkexec", "dpkg", "-i", str(asset)]
+    _log(log_path, "安装命令：{}".format(" ".join(cmd)))
+    code, out = _run(cmd, cwd, 180)
+    if code != 0:
+        return False, "安装失败：{}".format(out)
+    return True, out or "安装完成"
 
 
 def main() -> int:
@@ -201,6 +225,10 @@ def main() -> int:
     parser.add_argument("--cwd", default=".")
     parser.add_argument("--port", type=int, default=6573)
     parser.add_argument("--delay", type=float, default=2.0)
+    parser.add_argument("--mode", choices=("git", "release"), default="git")
+    parser.add_argument("--asset", default="")
+    parser.add_argument("--launcher", default="")
+    parser.add_argument("--tag", default="")
     args = parser.parse_args()
 
     cwd = Path(args.cwd).resolve()
@@ -221,20 +249,26 @@ def main() -> int:
             _kill(args.pid)
             _ = _wait_pid_exit(args.pid, 6, log_path)
 
-    # 2. 拉取新代码（失败不阻塞重启，按原代码重新拉起，保证服务可用）
+    # 2. 拉取新代码 / 安装新安装包（失败不阻塞重启，按原代码重新拉起，保证服务可用）
     before = _short_head(cwd)
-    ok, output = _update_code(cwd, log_path)
-    after = _short_head(cwd)
-    updated = ok and after != before
-    _log(log_path, "拉取结果 ok={} {} -> {}\n{}".format(ok, before, after, output))
+    if args.mode == "release":
+        ok, output = _install_release(Path(args.asset), cwd, log_path)
+        head = args.tag or before
+        updated = ok
+        _log(log_path, "安装结果 ok={} 版本={}\n{}".format(ok, head, output))
+    else:
+        ok, output = _update_code(cwd, log_path)
+        after = _short_head(cwd)
+        updated = ok and after != before
+        head = _short_head(cwd)
+        _log(log_path, "拉取结果 ok={} {} -> {}\n{}".format(ok, before, after, output))
 
     # 3. 拉起新服务进程，并探活；失败则重试
     restarted = False
     message = ""
-    head = _short_head(cwd)
     for attempt in range(1, 4):
         _log(log_path, "第 {} 次拉起新服务…".format(attempt))
-        proc = _launch(cwd, log_path)
+        proc = _launch(cwd, log_path, launcher=args.launcher)
         if _wait_http(args.port, 30):
             restarted = True
             _log(log_path, "服务已恢复 (pid={})".format(proc.pid))
@@ -243,16 +277,21 @@ def main() -> int:
 
     if restarted:
         if updated:
-            message = "更新完成：{} → {}，服务已重启".format(before or "?", head or "?")
+            message = ("更新完成：{} → {}，服务已重启".format(before or "?", head or "?")
+                       if args.mode != "release" else
+                       "已安装新版本 {}，服务已重启".format(head or "?"))
         elif ok:
-            message = "代码已是最新（{}），服务已重启".format(head or "?")
+            message = ("代码已是最新（{}），服务已重启".format(head or "?")
+                       if args.mode != "release" else "安装包已处理，服务已重启")
         else:
-            message = "拉取失败，已按原代码重启服务"
+            message = ("拉取失败，已按原代码重启服务" if args.mode != "release"
+                       else "安装失败，已按原版本重启服务")
     else:
         message = "服务重启失败，请手动运行 main.py"
 
     result = {
         "ok": restarted,
+        "update_kind": args.mode,
         "updated": updated,
         "restarted": restarted,
         "git_ok": ok,

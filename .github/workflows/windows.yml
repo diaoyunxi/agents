@@ -143,7 +143,17 @@ jobs:
             }
 
             # 7. 目录完整性校验（exe 由下一步 NSIS 编译，这里不压缩）
-            $must = @('main.py', 'app.py', 'agents.cmd', 'python\python.exe', 'web\index.html')
+            # 桌面端版本清单：无 .git 形态靠它查 GitHub Release 资产更新
+            $manifest = @{
+              version    = '${{ steps.ver.outputs.version }}'
+              platform   = 'windows'
+              arch       = '${{ matrix.arch }}'
+              asset_name = "agents-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}.exe"
+              repo       = 'diaoyunxi/agents'
+            } | ConvertTo-Json
+            Set-Content -LiteralPath (Join-Path $pkg 'app_version.json') -Value $manifest -Encoding utf8
+
+            $must = @('main.py', 'app.py', 'agents.cmd', 'python\python.exe', 'web\index.html', 'app_version.json')
             foreach ($rel in $must) {
               if (-not (Test-Path -LiteralPath (Join-Path $pkg $rel))) { throw "应用目录缺少 $rel" }
             }

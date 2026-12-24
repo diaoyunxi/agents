@@ -11,6 +11,7 @@ chat/
 .daemon.pid
 .daemon_token
 .updater_result.json
+.update_cache/
 .model_type_cache.json
 # 反向代理拉取的第三方参考项目（只读参考，不纳入版本库）
 _ref_*/

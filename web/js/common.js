@@ -147,9 +147,16 @@ function showUpdateBanner(info) {
     };
   }
 
-  _ubSetText('发现 <b>' + info.behind + '</b> 个新提交 · ' +
-    '<code>' + escapeHtml(info.local_head || '?') + '</code> → ' +
-    '<code>' + escapeHtml(info.remote_head || '?') + '</code>');
+  if (info.update_kind === 'release') {
+    _ubSetText('发现新版本 <b>' + escapeHtml(info.release_tag || '') + '</b> · ' +
+      '<code>' + escapeHtml(info.local_head || '?') + '</code> → ' +
+      '<code>' + escapeHtml(info.remote_head || '?') + '</code>' +
+      (info.asset_name ? ' · ' + escapeHtml(info.asset_name) : ''));
+  } else {
+    _ubSetText('发现 <b>' + info.behind + '</b> 个新提交 · ' +
+      '<code>' + escapeHtml(info.local_head || '?') + '</code> → ' +
+      '<code>' + escapeHtml(info.remote_head || '?') + '</code>');
+  }
 
   const box = document.getElementById('ubCommits');
   box.innerHTML = (info.commits || []).map(function (c) {
@@ -165,7 +172,7 @@ async function checkUpdate(force) {
     info = await ws.call('update.status', { force: !!force });
   } catch (e) { return null; }
   _updateInfo = info;
-  if (info && info.is_repo && info.has_update) {
+  if (info && info.has_update) {
     showUpdateBanner(info);
   } else {
     const banner = document.getElementById('updateBanner');
@@ -177,7 +184,9 @@ async function checkUpdate(force) {
 function applyUpdate() {
   const btn = document.getElementById('ubApply');
   if (btn) { btn.disabled = true; btn.textContent = '更新中…'; }
-  _ubSetText('正在拉取新代码并重启服务，页面会自动恢复…');
+  _ubSetText(_updateInfo && _updateInfo.update_kind === 'release'
+    ? '正在下载并安装新版本，页面会自动恢复…'
+    : '正在拉取新代码并重启服务，页面会自动恢复…');
   ws.call('update.apply').catch(function () { /* 进程退出导致请求中断，属正常现象 */ });
   waitForRestart();
 }
