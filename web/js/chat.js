@@ -933,129 +933,289 @@ document.getElementById('wsDefault').onclick = async function () {
 document.getElementById('wsPick').onclick = function () {
   openWorkspacePicker(wsValue() || defaultWorkspace || '');
 };
+function _wsPickerUpdatePlaceholder() {
+  const input = document.getElementById('wsInput');
+  input.placeholder = defaultWorkspace
+    ? ('留空使用默认工作区（' + defaultWorkspace + '）')
+    : '留空使用默认工作区';
+}
 
-/* ---------- 工作区选择器 ---------- */
-function openWorkspacePicker(initialPath) {
-  // 创建/获取选择器浮层
-  let overlay = document.getElementById('wsPickerOverlay');
-  if (!overlay) {
-    overlay = document.createElement('div');
-    overlay.id = 'wsPickerOverlay';
-    overlay.className = 'ws-picker-overlay';
-    overlay.innerHTML =
-      '<div class="ws-picker-window" role="dialog" aria-label="选择工作区">' +
-        '<div class="ws-picker-head">' +
-          '<span class="grow">选择工作区</span>' +
-          '<button class="ghost" id="wsPickerClose">关闭</button>' +
-        '</div>' +
-        '<div class="ws-picker-body" id="wsPickerBody"></div>' +
-        '<div class="ws-picker-foot">' +
-          '<label class="meta">设为默认工作区</label>' +
-          '<label class="check-row"><input type="checkbox" id="wsPickerDefault" checked><span>保存为默认</span></label>' +
-          '<span class="grow"></span>' +
-          '<button class="primary" id="wsPickerConfirm">选择</button>' +
-        '</div>' +
-      '</div>';
-    document.body.appendChild(overlay);
-    overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) closeWorkspacePicker();
-    });
-    document.getElementById('wsPickerClose').onclick = closeWorkspacePicker;
-    document.getElementById('wsPickerConfirm').onclick = confirmWorkspacePicker;
+/* ---------- 工作区选择器（重新设计） ----------
+   设计目标：
+   - 单行信息密度：每个条目 = 图标 + 名称 + 完整路径（右对齐，可截断），不再两行堆叠
+   - 当前目录置顶并标 ✓，单击 = 选中并关闭；子目录单击 = 进入，双击 = 直接选中
+   - 顶部路径输入框可直接编辑，回车加载
+   - 可点击面包屑导航
+   - 快捷键：Esc 关闭；列表内 ↑↓ 选择目录，Enter 进入
+   - 底部「保存为默认」默认不勾选，避免误改默认工作区 */
+
+function _wsShortName(pathStr) {
+  const p = String(pathStr || '').replace(/[\\/]+$/, '');
+  if (!p) return '';
+  const parts = p.split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+
+function _wsBreadcrumbs(pathStr) {
+  // 生成可点击面包屑节点，兼容 posix 与 Windows 盘符
+  const p = String(pathStr || '');
+  if (!p) return [{ label: '/', path: '/' }];
+  const nodes = [];
+  const mWin = p.match(/^([A-Za-z]:)(.*)$/);
+  let prefix, rest;
+  if (mWin) { prefix = mWin[1]; rest = mWin[2]; }
+  else if (p.charAt(0) === '/') { prefix = ''; rest = p; }
+  else { prefix = p; rest = ''; }
+  let acc = prefix;
+  if (prefix) nodes.push({ label: prefix, path: prefix });
+  const segs = rest.split('/').filter(Boolean);
+  segs.forEach(function (s) {
+    acc = (acc === '' || acc === '/') ? '/' + s : acc + '/' + s;
+    nodes.push({ label: s, path: acc });
+  });
+  if (!nodes.length) nodes.push({ label: p, path: p });
+  return nodes;
+}
+
+function _wsPickerKey(e) {
+  // 全局 keydown：Esc 关闭；焦点不在输入框时 ↑↓/Enter 导航
+  const ov = document.getElementById('wsPickerOverlay');
+  if (!ov || !document.body.contains(ov)) return;
+  const tag = e.target && e.target.tagName;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeWorkspacePicker();
+  } else if (tag !== 'INPUT' && tag !== 'TEXTAREA' &&
+             (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    _wsPickerMove(e.key === 'ArrowDown' ? 1 : -1);
+  } else if (e.key === 'Enter' && tag !== 'INPUT' && tag !== 'TEXTAREA' && !e.isComposing) {
+    e.preventDefault();
+    _wsPickerActivate();
   }
-
-  overlay.style.display = 'flex';
-  // 重置
-  document.getElementById('wsPickerDefault').checked = true;
-  loadWorkspaceDir(initialPath || defaultWorkspace || '');
 }
 
-function closeWorkspacePicker() {
-  const overlay = document.getElementById('wsPickerOverlay');
-  if (overlay) overlay.style.display = 'none';
+function _wsPickerMove(delta) {
+  const items = document.querySelectorAll('#wsPickerBody .ws-picker-item');
+  if (!items.length) return;
+  let idx = Array.prototype.indexOf.call(items,
+    document.querySelector('#wsPickerBody .ws-picker-item.active'));
+  if (idx < 0) idx = 0;
+  idx = Math.max(0, Math.min(items.length - 1, idx + delta));
+  items.forEach(function (it, i) { it.classList.toggle('active', i === idx); });
+  items[idx].scrollIntoView({ block: 'nearest' });
 }
 
-async function loadWorkspaceDir(dirPath) {
+function _wsPickerActivate() {
+  const active = document.querySelector('#wsPickerBody .ws-picker-item.active') ||
+                 document.querySelector('#wsPickerBody .ws-picker-item');
+  if (!active) return;
+  const isCur = active.classList.contains('cur');
+  const pathEl = active.querySelector('.wpi-path');
+  const p = pathEl ? (pathEl.title || pathEl.textContent) : '';
+  if (!p) return;
+  if (isCur) {
+    _wsPickerConfirmGlobal(p);
+  } else {
+    _wsPickerNavigateGlobal(p);
+  }
+}
+
+/** 全局版：从 DOM 读取当前选中路径并确认（供键盘 Enter 使用） */
+function _wsPickerConfirmGlobal(pickedPath) {
+  if (!pickedPath) return;
+  const input = document.getElementById('wsInput');
+  if (input) input.value = pickedPath;
+  if (typeof paintWorkspaceHint === 'function') paintWorkspaceHint();
+  const def = document.getElementById('wsPickerDefault');
+  if (def && def.checked) {
+    ws.call('workspace.default', { path: pickedPath }).then(function (res) {
+      defaultWorkspace = res.workspace || '';
+      _wsPickerUpdatePlaceholder();
+      toast('已设为默认工作区', 'ok');
+      closeWorkspacePicker();
+    }).catch(function (err) {
+      toast(err.message, 'err');
+      closeWorkspacePicker();
+    });
+  } else {
+    closeWorkspacePicker();
+  }
+}
+
+/** 全局版：导航到某目录并重新渲染（供键盘 Enter 于子目录条目使用） */
+async function _wsPickerNavigateGlobal(dirPath) {
+  if (!dirPath) return;
   const body = document.getElementById('wsPickerBody');
-  const path = dirPath || defaultWorkspace || '';
+  const inputEl = document.getElementById('wsPickerInput');
+  if (!body || !inputEl) return;
+  inputEl.value = dirPath;
+  body.innerHTML = '<div class="ws-picker-empty">加载中…</div>';
   try {
-    const res = await ws.call('workspaces.list', { path: path });
-    renderWorkspaceBody(body, res, path);
+    const res = await ws.call('workspaces.list', { path: dirPath });
+    if (document.getElementById('wsPickerOverlay')) {
+      _wsPickerRenderGlobal(res);
+      _wsPickerSyncCrumbsGlobal(res.path);
+    }
   } catch (err) {
     body.innerHTML = '<div class="ws-picker-empty">加载失败：' + escapeHtml(err.message) + '</div>';
   }
 }
 
-function renderWorkspaceBody(body, res, currentPath) {
+function _wsPickerRenderGlobal(res) {
+  const body = document.getElementById('wsPickerBody');
+  if (!body) return;
   body.innerHTML = '';
-  // 面包屑（当前浏览路径）
-  const crumb = document.createElement('div');
-  crumb.className = 'ws-picker-crumbs';
-  crumb.textContent = res.path || '';
-  crumb.title = res.path || '';
-  body.appendChild(crumb);
-
-  // 目录列表
-  const list = document.createElement('div');
-  list.className = 'ws-picker-list';
-
-  // ".." 按钮
-  if (res.parent) {
-    const parentBtn = el('button', 'ws-picker-item ws-picker-parent');
-    parentBtn.innerHTML = '↑ <span class="sk-desc">上一级目录：' + escapeHtml(res.parent.path) + '</span>';
-    parentBtn.onclick = function () { loadWorkspaceDir(res.parent.path); };
-    list.appendChild(parentBtn);
-  }
-
-  // 当前目录作为可选项（点击进入下一级导航，不直接选中）
-  const curItem = el('div', 'ws-picker-item ws-picker-current');
-  curItem.innerHTML = '<span class="sk-name">📁 当前目录（选中它）</span><span class="sk-desc">' +
-    escapeHtml(res.path) + '</span>';
-  curItem.onclick = function () {
-    // 选中"当前目录"：填入输入框并关闭
-    document.getElementById('wsInput').value = res.path;
-    paintWorkspaceHint();
-    closeWorkspacePicker();
-  };
-  list.appendChild(curItem);
-
-  // 子文件夹
-  (res.items || []).forEach(function (item) {
+  const list = el('div', 'ws-picker-list');
+  const cur = el('div', 'ws-picker-item cur active');
+  cur.innerHTML =
+    '<span class="wpi-ico ok">✓</span>' +
+    '<span class="wpi-name">' + escapeHtml(_wsShortName(res.path)) + '</span>' +
+    '<span class="grow"></span>' +
+    '<span class="wpi-path" title="' + escapeHtml(res.path) + '">' + escapeHtml(res.path) + '</span>' +
+    '<span class="wpi-act">选中并关闭</span>';
+  cur.onclick = function () { _wsPickerConfirmGlobal(res.path); };
+  list.appendChild(cur);
+  const items = (res.items || []).slice().sort(function (a, b) {
+    const score = function (n) {
+      const t = n.toLowerCase();
+      if (t === '.git' || t === 'src' || t === 'packages' || t === 'apps' || t === 'docs') return 0;
+      if (t.indexOf('node_modules') === 0 || t.indexOf('__pycache__') === 0) return 3;
+      return 2;
+    };
+    const sa = score(a.name), sb = score(b.name);
+    return sa - sb || a.name.localeCompare(b.name);
+  });
+  items.forEach(function (item) {
     const row = el('div', 'ws-picker-item');
-    row.innerHTML = '<span class="sk-name">📁 ' + escapeHtml(item.name) + '</span><span class="sk-desc">' +
-      escapeHtml(item.path) + '</span>';
-    row.onclick = function () { loadWorkspaceDir(item.path); };
+    row.innerHTML =
+      '<span class="wpi-ico">⌄</span>' +
+      '<span class="wpi-name">' + escapeHtml(item.name) + '</span>' +
+      '<span class="grow"></span>' +
+      '<span class="wpi-path" title="' + escapeHtml(item.path) + '">' + escapeHtml(item.path) + '</span>' +
+      '<span class="wpi-act">进入 →</span>';
+    row.onclick = function () {
+      document.querySelectorAll('#wsPickerBody .ws-picker-item').forEach(function (it) {
+        it.classList.remove('active');
+      });
+      row.classList.add('active');
+      _wsPickerNavigateGlobal(item.path);
+    };
     list.appendChild(row);
   });
-
-  if (!res.items || !res.items.length) {
-    const empty = el('div', 'ws-picker-empty', '（无子文件夹）');
-    list.appendChild(empty);
+  if (!items.length) {
+    body.appendChild(el('div', 'ws-picker-empty', '（无子文件夹，可直接选当前目录）'));
   }
-
   body.appendChild(list);
 }
 
-async function confirmWorkspacePicker() {
-  // "确认"按钮：使用"当前目录"（面包屑路径）作为选中结果
+function _wsPickerSyncCrumbsGlobal(resPath) {
+  const crumbsEl = document.getElementById('wsPickerCrumbs');
+  if (!crumbsEl) return;
+  crumbsEl.innerHTML = '';
+  const nodes = _wsBreadcrumbs(resPath);
+  nodes.forEach(function (n, i) {
+    const b = el('span', 'ws-crumb' + (i === nodes.length - 1 ? ' cur' : ''), n.label);
+    b.title = n.path;
+    if (i < nodes.length - 1) b.onclick = function () { _wsPickerNavigateGlobal(n.path); };
+    crumbsEl.appendChild(b);
+    if (i < nodes.length - 1) crumbsEl.appendChild(document.createTextNode('/'));
+  });
+}
+
+function openWorkspacePicker(initialPath) {
+  const startPath = initialPath || defaultWorkspace || '';
+  const prev = document.getElementById('wsPickerOverlay');
+  if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
+  const overlay = document.createElement('div');
+  overlay.id = 'wsPickerOverlay';
+  overlay.className = 'ws-picker-overlay';
+  overlay.innerHTML =
+    '<div class="ws-picker-window" role="dialog" aria-label="选择工作区">' +
+      '<div class="ws-picker-head">' +
+        '<span class="ws-picker-title">选择工作区</span>' +
+        '<span class="grow"></span>' +
+        '<button class="ghost" id="wsPickerClose" title="Esc 关闭">关闭</button>' +
+      '</div>' +
+      '<div class="ws-picker-tools">' +
+        '<input id="wsPickerInput" placeholder="输入或粘贴路径，回车进入（支持 ~/ 开头）" spellcheck="false" autocomplete="off">' +
+      '</div>' +
+      '<div class="ws-picker-crumbs" id="wsPickerCrumbs"></div>' +
+      '<div class="ws-picker-body" id="wsPickerBody">' +
+        '<div class="ws-picker-empty">加载中…</div>' +
+      '</div>' +
+      '<div class="ws-picker-foot">' +
+        '<label class="check-row" title="勾选后选择的同时把该目录保存为默认工作区">' +
+          '<input type="checkbox" id="wsPickerDefault"><span>保存为默认</span>' +
+        '</label>' +
+        '<span class="grow"></span>' +
+        '<button class="primary" id="wsPickerConfirm">选中此目录</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(overlay);
+
+  let busy = false;
+  const inputEl = document.getElementById('wsPickerInput');
+  const crumbsEl = document.getElementById('wsPickerCrumbs');
   const body = document.getElementById('wsPickerBody');
-  const crumbs = body.querySelector('.ws-picker-crumbs');
-  const selectedPath = crumbs ? crumbs.textContent.trim() : '';
-  if (!selectedPath) return;
 
-  document.getElementById('wsInput').value = selectedPath;
-  paintWorkspaceHint();
-
-  const wantDefault = document.getElementById('wsPickerDefault').checked;
-  if (wantDefault) {
+  async function _wsPickerNavigate(dirPath) {
+    if (busy || !dirPath) return;
+    busy = true;
+    if (inputEl) inputEl.value = dirPath;
+    if (body) body.innerHTML = '<div class="ws-picker-empty">加载中…</div>';
     try {
-      const res = await ws.call('workspace.default', { path: selectedPath });
-      defaultWorkspace = res.workspace || '';
-      const input = document.getElementById('wsInput');
-      input.placeholder = defaultWorkspace ? ('留空使用默认工作区（' + defaultWorkspace + '）') : '留空使用默认工作区';
-      toast('已设为默认工作区', 'ok');
-    } catch (err) { toast(err.message, 'err'); }
+      const res = await ws.call('workspaces.list', { path: dirPath });
+      if (document.getElementById('wsPickerOverlay')) {
+        _wsPickerRenderGlobal(res);
+        _wsPickerSyncCrumbsGlobal(res.path);
+      }
+    } catch (err) {
+      if (body) body.innerHTML = '<div class="ws-picker-empty">加载失败：' + escapeHtml(err.message) + '</div>';
+    } finally {
+      busy = false;
+    }
   }
-  closeWorkspacePicker();
+
+  function _wsPickerCurrentPath() {
+    const crumb = crumbsEl ? crumbsEl.querySelector('.ws-crumb.cur') : null;
+    return crumb ? crumb.title : startPath;
+  }
+
+  overlay.addEventListener('click', function (e) {
+    if (e.target === overlay) closeWorkspacePicker();
+  });
+  document.getElementById('wsPickerClose').onclick = closeWorkspacePicker;
+  document.getElementById('wsPickerConfirm').onclick = function () {
+    _wsPickerConfirmGlobal(_wsPickerCurrentPath());
+  };
+  inputEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const v = inputEl.value.trim();
+      _wsPickerNavigate(v || startPath);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      _wsPickerMove(1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      _wsPickerMove(-1);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeWorkspacePicker();
+    }
+  });
+  document.addEventListener('keydown', _wsPickerKey, true);
+
+  _wsPickerUpdatePlaceholder();
+  inputEl.focus();
+  _wsPickerNavigate(startPath);
+}
+
+function closeWorkspacePicker() {
+  document.removeEventListener('keydown', _wsPickerKey, true);
+  const ov = document.getElementById('wsPickerOverlay');
+  if (ov && ov.parentNode) ov.parentNode.removeChild(ov);
 }
 
