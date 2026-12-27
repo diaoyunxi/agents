@@ -60,7 +60,7 @@
 
 - `windows.yml`：Windows 安装式 exe，amd64 / arm64
 - `linux-deb.yml`：Linux 桌面应用 DEB，amd64 / arm64
-- `android-apk.yml`：Android ARM APK，arm64-v8a / armeabi-v7a（见 [doc/17](doc/17-安卓ARM-APK打包.md)）
+- `android-apk.yml`：Android ARM APK，arm64-v8a / armeabi-v7a；启动后可填 URL 直连远端服务或 cloudflared 隧道，也可用本机后端（见 [doc/17](doc/17-安卓ARM-APK打包.md)）
 - `ci.yml`：单元测试
 
 Windows exe 与 Linux DEB 都从应用菜单 / 快捷方式启动，自带窗口显示 Web UI，
