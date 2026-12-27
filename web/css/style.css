@@ -515,6 +515,54 @@ label > .label {
 .composer-scope .meta { font-size: 12px; color: var(--text-soft); white-space: nowrap; }
 .composer-scope input { flex: 0 0 320px; font-size: 13px; }
 .composer-scope #wsReal { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.composer-scope #wsPick { flex: 0 0 auto; margin-right: 4px; color: var(--text-soft); }
+.composer-scope #wsPick:hover { color: var(--orange); background: var(--surface-2); }
+
+/* 工作区选择器弹窗 */
+.ws-picker-overlay {
+  position: fixed; inset: 0; z-index: 100;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .35);
+}
+.ws-picker-window {
+  width: 560px; max-width: 92vw; max-height: 70vh;
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .18);
+}
+.ws-picker-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--surface-3);
+  font-weight: 600; font-size: 14px;
+}
+.ws-picker-body {
+  flex: 1; overflow-y: auto; padding: 10px 14px;
+}
+.ws-picker-crumbs {
+  font-size: 12px; color: var(--text-soft);
+  margin-bottom: 8px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ws-picker-list { display: flex; flex-direction: column; gap: 4px; }
+.ws-picker-item {
+  padding: 7px 10px; border-radius: var(--radius);
+  cursor: pointer; font-size: 13px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.ws-picker-item:hover, .ws-picker-item.active { background: var(--surface-2); }
+.ws-picker-item .sk-name { color: var(--orange); font-weight: 600; font-size: 13px; }
+.ws-picker-item .sk-desc { color: var(--text-soft); font-size: 12px; line-height: 1.35; }
+.ws-picker-parent { color: var(--text-dim); font-weight: 500; }
+.ws-picker-current { border: 1px dashed var(--line); }
+.ws-picker-empty { padding: 16px; color: var(--text-soft); font-size: 13px; text-align: center; }
+.ws-picker-foot {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--surface-3);
+}
 
 /* 技能 $ 选择器浮层 */
 .skill-picker {

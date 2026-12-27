@@ -56,7 +56,12 @@
         <div class="composer-scope">
           <span class="meta">工作区</span>
           <input id="wsInput" placeholder="填绝对路径或 ~/路径；留空用默认工作区">
-          <button class="ghost" id="wsDefault" title="恢复默认工作区">默认</button>
+          <button class="ghost" id="wsDefault" title="设为默认工作区">设为默认工作区</button>
+          <button class="icon" id="wsPick" title="选择工作区" aria-label="选择工作区">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <path d="M1.5 3.5h4l1.2 1.5h7.8v8a.5.5 0 0 1-.5.5H2a.5.5 0 0 1-.5-.5v-9a.5.5 0 0 1 .5-.5Z"/>
+            </svg>
+          </button>
           <span class="hint grow" id="wsReal"></span>
         </div>
         <div class="composer-box" style="position:relative">

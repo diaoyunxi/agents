@@ -1104,6 +1104,40 @@ class OperationDispatcher:
                               "size": entry.stat().st_size if entry.is_file() else 0})
         return {"root": str(root), "path": relative(target) or ".", "items": items}
 
+    def _workspaces_list(self, conn: "Connection", data: dict) -> dict:
+        """列出某目录下的子文件夹，供前端工作区选择窗口使用。
+
+        path 缺省 / 空为默认工作区；".." 表示上一级目录；其它为绝对或 ~ 路径。
+        """
+        raw = str(data.get("path", "") or "").strip()
+        target = config.workspace_dir() if not raw else config.resolve_workspace(raw)
+        if not target.is_dir():
+            raise ValueError(f"目录不存在：{target}")
+        items = []
+        try:
+            for entry in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+                if entry.is_dir() and not entry.name.startswith('.'):
+                    items.append({"name": entry.name, "path": str(entry)})
+        except OSError:
+            pass
+        result = {"default": str(config.workspace_dir()), "path": str(target),
+                  "items": items}
+        parent = target.parent
+        if parent != target:
+            result["parent"] = {"name": parent.name or str(parent), "path": str(parent)}
+        return result
+
+    def _workspace_default(self, conn: "Connection", data: dict) -> dict:
+        """把某个目录设为默认工作区（与设置页保存 server.workspace 同语义）。"""
+        raw = str(data.get("path", "") or "").strip()
+        if not raw:
+            raise ValueError("路径不能为空")
+        target = config.resolve_workspace(raw)
+        if not target.is_dir():
+            raise ValueError(f"目录不存在：{target}")
+        config.update(lambda cfg: cfg.setdefault("server", {}).update(workspace=str(target)))
+        return {"workspace": str(target)}
+
     def _file_read(self, conn: "Connection", data: dict) -> dict:
         path = data.get("path", "")
         target = resolve_path(path, must_exist=True)
@@ -1452,6 +1486,8 @@ class OperationDispatcher:
         "mcp.tools": None,
         "files.list": None,
         "file.read": None,
+        "workspaces.list": None,
+        "workspace.default": None,
         "chat.send": None,
         "chat.stop": None,
         "chat.attach": None,
@@ -1510,6 +1546,8 @@ class OperationDispatcher:
             "mcp.tools": self._mcp_tools,
             "files.list": self._files_list,
             "file.read": self._file_read,
+            "workspaces.list": self._workspaces_list,
+            "workspace.default": self._workspace_default,
             "chat.send": self._chat_send,
             "chat.stop": self._chat_stop,
             "chat.attach": self._chat_attach,
