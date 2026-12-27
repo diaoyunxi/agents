@@ -52,15 +52,12 @@ def _copy_tree(src: Path, dst: Path) -> int:
     return count
 
 
-MAIN_PY = '''"""Android (p4a webview bootstrap) 入口：本地端口承载「连接目标」入口页。
+MAIN_PY = '''"""Android (p4a webview bootstrap) 入口：在进程内启动本地 Web 服务。
 
 APK 自带 Python 运行时与完整项目源码；WebView 由 Java 侧承载并加载
-http://127.0.0.1:6573/。连接页可填任意 http(s) URL（含 cloudflared 隧道域名），
-点「连接远端服务」后 WebView 导航到该地址，前端 WS 按 location.host 构造 wss/ws；
-点「使用本机服务」则透传给 APK 自带的完整后端。
-不打开任何系统/内置窗口，不拉起 worker 子进程。若完整后端因 Android 平台缺少
-桌面专有依赖而无法导入，则回退到诊断页，避免白屏并给出可读原因
-（日志可通过 adb logcat -s python:D 查看）。
+http://127.0.0.1:6573/。不打开任何系统/内置窗口，不拉起 worker 子进程。
+若完整后端因 Android 平台缺少桌面专有依赖而无法导入，则回退到诊断页，
+避免白屏并给出可读原因（日志可通过 adb logcat -s python:D 查看）。
 """
 
 from __future__ import annotations
@@ -92,14 +89,6 @@ def _diagnostic_app(reason: str):
     ).encode("utf-8")
 
     async def app(scope, receive, send):
-        if scope["type"] == "lifespan":
-            while True:
-                msg = await receive()
-                if msg["type"] == "lifespan.startup":
-                    await send({"type": "lifespan.startup.complete"})
-                elif msg["type"] == "lifespan.shutdown":
-                    await send({"type": "lifespan.shutdown.complete"})
-                    return
         if scope["type"] != "http":
             return
         await send({"type": "http.response.start", "status": 200,
@@ -109,24 +98,16 @@ def _diagnostic_app(reason: str):
     return app
 
 
-def _backend():
-    try:
-        from app import app as application  # 完整 FastAPI 后端
-        print("[agents-android] 完整后端已加载")
-        return application
-    except Exception:  # noqa: BLE001
-        reason = traceback.format_exc()
-        print("[agents-android] 完整后端不可用，回退诊断页:\\n" + reason)
-        return _diagnostic_app(reason)
-
-
 def main() -> None:
     import uvicorn
 
-    from android_connect import ConnectApp
-
-    base = os.path.dirname(os.path.abspath(__file__))
-    application = ConnectApp(_backend(), base)
+    try:
+        from app import app as application  # 完整 FastAPI 后端
+        print("[agents-android] 完整后端已加载")
+    except Exception:  # noqa: BLE001
+        reason = traceback.format_exc()
+        print("[agents-android] 完整后端不可用，回退诊断页:\\n" + reason)
+        application = _diagnostic_app(reason)
     try:
         uvicorn.run(application, host=HOST, port=PORT, log_level="info")
     except Exception:  # noqa: BLE001
@@ -161,13 +142,9 @@ def build() -> dict:
     APP.mkdir(parents=True)
     n = _copy_tree(ROOT, APP)
     (APP / "main.py").write_text(MAIN_PY, encoding="utf-8")
-    # 连接页模块放在 android/ 下（不进桌面打包），组装时显式放进私有目录
-    (APP / "android_connect.py").write_text(
-        (ANDROID / "connect.py").read_text(encoding="utf-8"), encoding="utf-8")
     (APP / "config.json").write_text(
         json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"files": n + 3, "dir": str(APP),
-            "has_connect": (APP / "android_connect.py").exists(),
+    return {"files": n + 2, "dir": str(APP),
             "has_index": (APP / "web" / "index.html").exists(),
             "has_app": (APP / "app.py").exists()}
 
@@ -184,8 +161,7 @@ def main_cli() -> None:
         return
     info = build()
     print(json.dumps(info, ensure_ascii=False))
-    assert info["has_index"] and info["has_app"] and info["has_connect"], \
-        "私有目录缺少入口、静态资源或连接页模块"
+    assert info["has_index"] and info["has_app"], "私有目录缺少入口或静态资源"
 
 
 if __name__ == "__main__":
