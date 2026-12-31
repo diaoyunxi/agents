@@ -6,8 +6,8 @@
   'use strict';
 
   var COLORS = {
-    begin: '#6fb3ff', delta: '#7ee0c0', ready: '#ffd166',
-    deny: '#ff6b6b', ask: '#ffa94d', idle: '#6fb3ff'
+    begin: '#D97757', delta: '#C9A27E', ready: '#E3B48C',
+    deny: '#B2492F', ask: '#D9A441', idle: '#D97757'
   };
 
   function create(canvas, label) {
@@ -101,7 +101,7 @@
         ctx.globalAlpha = 0.9;
         ctx.fillRect(tx - 5, ty - 13, tw + 10, 18);
         ctx.globalAlpha = 1;
-        ctx.fillStyle = '#0d1015';
+        ctx.fillStyle = '#1F1E1C';
         ctx.fillText(text, tx, ty);
         ctx.restore();
       }

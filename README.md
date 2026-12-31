@@ -29,6 +29,7 @@
 - [14 · 终端界面 TUI / CLI](doc/14-CLI.md)　`新增·python3 main.py tui（别名 cli）`
 - [15 · 守护进程](doc/15-守护进程.md)　`新增·任务在后台常驻执行，CLI/WebUI 只连接`
 - [api](doc/api.md)　`新增·代码可感知点`
+- [19 · 设计系统](doc/19-设计系统.md)　`Claude 暖调 × 液态玻璃 · 浅/深主题一键切换`
 
 > `tools/*/tools.md` 与 `skills/*.md` 是运行时由加载器读取的资源文件，保留原位，不属于文档分册。
 

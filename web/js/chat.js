@@ -664,7 +664,7 @@ function handleEvent(ev) {
       let html = text ? renderMarkdown(text)
         : (ev.tool_calls ? '<p class="hint">（本轮仅发起工具调用）</p>' : '<p class="hint">（无正文输出）</p>');
       if (ev.parse_errors) {
-        html += '<p class="hint" style="color:#b2492f">⚠ 有 ' + ev.parse_errors +
+        html += '<p class="hint" style="color:var(--color-danger)">⚠ 有 ' + ev.parse_errors +
           ' 处工具调用 JSON 解析失败，未执行，已要求模型重试</p>';
       }
       target.innerHTML = html;
@@ -712,7 +712,7 @@ function handleEvent(ev) {
       document.getElementById('status').textContent =
         (ev.provider || document.getElementById('status').textContent.split(' · ')[0] || '') +
         ' · ' + (ev.to || '');
-      cur.tail.innerHTML += '<p class="hint" style="color:#a9542f">' + escapeHtml(text) + '</p>';
+      cur.tail.innerHTML += '<p class="hint" style="color:var(--color-danger)">' + escapeHtml(text) + '</p>';
       toast(text, 'err');
       break;
     }
@@ -723,7 +723,7 @@ function handleEvent(ev) {
       cur.tail.innerHTML += '<p class="hint">' + escapeHtml(ev.message || '已结束') + '</p>';
       break;
     case 'error':
-      cur.tail.innerHTML += '<p style="color:#b2492f">错误：' + escapeHtml(ev.message) + '</p>';
+      cur.tail.innerHTML += '<p style="color:var(--color-danger)">错误：' + escapeHtml(ev.message) + '</p>';
       break;
     case 'end': {
       if (ev.changes) renderChanges(ev.changes);
@@ -738,7 +738,7 @@ function handleEvent(ev) {
       break;
     }
     case 'chat.stopped':
-      cur.tail.innerHTML += '<div class="hint" style="margin-top:12px;color:#b2492f">任务已被中止</div>';
+      cur.tail.innerHTML += '<div class="hint" style="margin-top:12px;color:var(--color-danger)">任务已被中止</div>';
       finishTurn();
       break;
   }
@@ -800,7 +800,7 @@ async function send() {
       mode: isChecked('minimalMode') ? 'minimal' : ''
     });
   } catch (err) {
-    cur.tail.innerHTML += '<p style="color:#b2492f">' + escapeHtml(err.message) + '</p>';
+    cur.tail.innerHTML += '<p style="color:var(--color-danger)">' + escapeHtml(err.message) + '</p>';
     finishTurn();
   }
 }
