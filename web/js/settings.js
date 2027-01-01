@@ -426,6 +426,34 @@ document.getElementById('saveGuiMode').onclick = async function () {
 };
 
 /* ---------- 槽位服务地址（槽名来自契约，地址来自运行时配置） ---------- */
+window.guiClearedKeys = {};
+
+function collectGuiServices() {
+  const services = {};
+  (window.guiServiceSlots || []).forEach(function (slot) {
+    const u = document.getElementById('gsUrl_' + slot);
+    const m = document.getElementById('gsModel_' + slot);
+    const t = document.getElementById('gsTimeout_' + slot);
+    const k = document.getElementById('gsKey_' + slot);
+    const item = {
+      base_url: u ? u.value.trim() : '',
+      model: m ? m.value.trim() : '',
+      timeout: t ? t.value : '',
+      api_key: k ? k.value : ''
+    };
+    if (window.guiClearedKeys[slot]) item.clear_api_key = true;
+    services[slot] = item;
+  });
+  return services;
+}
+
+async function saveGuiServices(silent) {
+  await ws.call('config.put', { gui_runtime: { services: collectGuiServices() } });
+  window.guiClearedKeys = {};
+  await paintGuiServices();
+  if (!silent) { markSaved('槽位服务地址已保存'); toast('已保存并立即生效', 'ok'); }
+}
+
 function paintGuiServices() {
   const box = document.getElementById('guiServices');
   if (!box) return Promise.resolve();
@@ -433,26 +461,71 @@ function paintGuiServices() {
     box.innerHTML = '';
     const slots = r.slots || [];
     slots.forEach(function (s) {
+      const slot = s.slot;
       const row = document.createElement('div');
       row.className = 'row';
       const l1 = document.createElement('label');
       const t1 = document.createElement('span'); t1.className = 'label';
-      t1.textContent = s.slot + '（' + (s.loop || '') + '）';
+      t1.textContent = slot + '（' + (s.loop || '') + '）';
       const url = document.createElement('input');
-      url.id = 'gsUrl_' + s.slot;
-      url.value = s.base_url || '';
+      url.id = 'gsUrl_' + slot; url.value = s.base_url || '';
       url.placeholder = 'http://127.0.0.1:8080';
       l1.appendChild(t1); l1.appendChild(url);
       const l2 = document.createElement('label');
       const t2 = document.createElement('span'); t2.className = 'label';
-      t2.textContent = '模型别名（可选）';
+      t2.textContent = '模型别名 / 超时（秒）';
       const model = document.createElement('input');
-      model.id = 'gsModel_' + s.slot;
-      model.value = s.model || '';
+      model.id = 'gsModel_' + slot; model.value = s.model || '';
       model.placeholder = 'local-model';
-      l2.appendChild(t2); l2.appendChild(model);
+      const timeout = document.createElement('input');
+      timeout.id = 'gsTimeout_' + slot; timeout.type = 'number';
+      timeout.min = '1'; timeout.max = '120'; timeout.value = s.timeout || 20;
+      l2.appendChild(t2); l2.appendChild(model); l2.appendChild(timeout);
       row.appendChild(l1); row.appendChild(l2);
       box.appendChild(row);
+
+      const row2 = document.createElement('div');
+      row2.className = 'row';
+      const l3 = document.createElement('label');
+      const t3 = document.createElement('span'); t3.className = 'label';
+      t3.textContent = 'API Key' + (s.has_api_key ? '（已设置，留空不修改）' : '（未设置）');
+      const key = document.createElement('input');
+      key.id = 'gsKey_' + slot; key.type = 'password';
+      key.placeholder = '留空表示不修改';
+      key.autocomplete = 'new-password';
+      l3.appendChild(t3); l3.appendChild(key);
+      const l4 = document.createElement('label');
+      const t4 = document.createElement('span'); t4.className = 'label';
+      t4.textContent = '连通性';
+      const btns = document.createElement('div'); btns.className = 'row';
+      const test = document.createElement('button');
+      test.className = 'ghost'; test.type = 'button'; test.textContent = '测试连接';
+      test.onclick = async function () {
+        const out = document.getElementById('gsResult_' + slot);
+        out.textContent = '测试中…';
+        try {
+          await saveGuiServices(true);
+          const r = await ws.call('gui.test', { slot: slot });
+          out.textContent = (r.ok ? '✓ ' : '✗ ') + (r.detail || '') +
+            (r.latency_ms ? ' · ' + r.latency_ms + 'ms' : '');
+          toast(r.ok ? '连接正常' : (r.detail || '连接失败'), r.ok ? 'ok' : 'err');
+        } catch (e) { out.textContent = '✗ ' + e.message; toast(e.message, 'err'); }
+      };
+      const clear = document.createElement('button');
+      clear.className = 'ghost'; clear.type = 'button'; clear.textContent = '清除密钥';
+      clear.onclick = async function () {
+        window.guiClearedKeys[slot] = true;
+        key.value = '';
+        try { await saveGuiServices(true); toast('已清除该槽密钥', 'ok'); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+      btns.appendChild(test); btns.appendChild(clear);
+      const result = document.createElement('span');
+      result.className = 'hint'; result.id = 'gsResult_' + slot;
+      t4.appendChild(result);
+      l4.appendChild(t4); l4.appendChild(btns);
+      row2.appendChild(l3); row2.appendChild(l4);
+      box.appendChild(row2);
     });
     window.guiServiceSlots = slots.map(function (s) { return s.slot; });
   }).catch(function (e) {
@@ -461,18 +534,7 @@ function paintGuiServices() {
 }
 
 document.getElementById('saveGuiServices').onclick = async function () {
-  const services = {};
-  (window.guiServiceSlots || []).forEach(function (slot) {
-    const u = document.getElementById('gsUrl_' + slot);
-    const m = document.getElementById('gsModel_' + slot);
-    services[slot] = { base_url: u ? u.value.trim() : '', model: m ? m.value.trim() : '' };
-  });
-  try {
-    await ws.call('config.put', { gui_runtime: { services: services } });
-    await reload();
-    markSaved('槽位服务地址已保存');
-    toast('已保存并立即生效', 'ok');
-  } catch (err) { toast(err.message, 'err'); }
+  try { await saveGuiServices(false); } catch (err) { toast(err.message, 'err'); }
 };
 
 /* ---------- 工具与限制 ---------- */

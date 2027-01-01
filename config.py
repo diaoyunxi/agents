@@ -304,7 +304,8 @@ def normalize_gui_services(submitted: Any, allowed_slots: set[str]) -> dict:
         raise ValueError("gui_runtime.services 必须是对象")
     stored = get("gui_runtime.services", {}) or {}
     stored = stored if isinstance(stored, dict) else {}
-    cleaned: dict[str, dict] = {}
+    # 以已存配置为底做合并：单独提交一个槽也不会把其它槽的地址/密钥清掉
+    cleaned: dict[str, dict] = {k: dict(v) for k, v in stored.items() if isinstance(v, dict)}
     for slot, value in submitted.items():
         if slot not in allowed_slots:
             raise ValueError(f"未注册的服务槽位: {slot}")
@@ -316,13 +317,18 @@ def normalize_gui_services(submitted: Any, allowed_slots: set[str]) -> dict:
         old = old if isinstance(old, dict) else {}
         item = {"base_url": str(value.get("base_url") or "").strip().rstrip("/"),
                 "model": str(value.get("model") or "").strip()}
-        # 设置页不回显 api_key，留空时从最新存储值补回
-        item["api_key"] = str(value.get("api_key") or "") or str(old.get("api_key") or "")
+        # 设置页不回显 api_key，留空时从最新存储值补回；clear_api_key 用于显式清除
+        if str(value.get("clear_api_key") or "") in ("1", "true", "True"):
+            item["api_key"] = ""
+        else:
+            item["api_key"] = str(value.get("api_key") or "") or str(old.get("api_key") or "")
         if value.get("timeout") not in (None, ""):
             try:
                 item["timeout"] = max(1.0, min(float(value["timeout"]), 120.0))
             except (TypeError, ValueError):
                 raise ValueError(f"超时必须是数值: {slot}")
+        elif old.get("timeout") not in (None, ""):
+            item["timeout"] = old["timeout"]
         base = item["base_url"]
         if base and not (base.startswith("http://") or base.startswith("https://")):
             raise ValueError(f"服务地址必须以 http:// 或 https:// 开头: {slot}")

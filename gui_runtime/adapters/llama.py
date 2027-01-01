@@ -120,13 +120,34 @@ class _ServiceAdapter(Adapter):
         url = blob if str(blob).startswith("data:") else "data:image/png;base64," + str(blob)
         return [{"type": "image_url", "image_url": {"url": url}}]
 
+    def refresh(self) -> None:
+        """每次调用前重读运行时配置：运行中改地址 / 密钥立即生效。"""
+
+        svc = service(self.slot)
+        if svc is None:
+            if self.svc is not None:
+                self.status = "degraded"
+                self.degraded_marks.append(f"{self.slot}:service_unconfigured")
+            self.svc = None
+        else:
+            if self.svc is None:
+                self.status = "available"
+            self.svc = svc
+
     def _guard(self, operation: str, fn):
+        self.refresh()
         if self.svc is None:
             return None
         try:
             return fn()
         except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
-            self.degraded_marks.append(f"{self.slot}:{operation}_failed:{type(exc).__name__}")
+            mark = f"{self.slot}:{operation}_failed:{type(exc).__name__}"
+            self.degraded_marks.append(mark)
+            rt = self.runtime
+            emit = getattr(rt, "emit", None)
+            if callable(emit):
+                emit({"event": "gui_event", "kind": "service_error",
+                      "slot": self.slot, "detail": mark})
             return None
 
 
@@ -287,6 +308,7 @@ class LlamaAudioStream(_ServiceAdapter):
 
     def observe(self, payload: dict) -> dict | None:
         voice = bool(payload.get("voice_present"))
+        self.refresh()
         out: dict[str, Any] = {"audio_chunks": [payload], "voice_present": voice,
                                "turn_end": bool(payload.get("turn_end_event"))
                                            and bool(payload.get("state_machine_ready"))}

@@ -565,6 +565,10 @@ class OperationDispatcher:
                         cfg.setdefault(key, {}).update(value)
 
         config.update(_mutate)
+        # 服务地址/装配档位改动立即对齐到已启动的实时桌面会话
+        bridge = get_gui_bridge()
+        if bridge is not None:
+            bridge.sync()
         if "mcp_servers" in payload:
             await mcp_manager.reconcile(payload["mcp_servers"])
         # 广播配置变更
@@ -1322,6 +1326,8 @@ class OperationDispatcher:
         cid = str(data.get("conversation_id") or "")
         if not cid:
             raise ValueError("缺少 conversation_id")
+        # 带会话标识的事件与高频上行帧只投递给订阅者；开模式即订阅
+        conn.subscriptions.add(cid)
         return self._gui_bridge().start(cid, profile=str(data.get("profile") or "real"),
                                        goal=str(data.get("goal") or ""))
 
@@ -1367,25 +1373,25 @@ class OperationDispatcher:
         return self._gui_bridge().finish(str(data.get("conversation_id") or ""),
                                         ind if isinstance(ind, dict) else None)
 
-    async def _gui_model(self, conn: "Connection", data: dict) -> dict:
-        """共用主程序 provider / ai_client 链路产出结构化动作块，不绑定具体模型。"""
+    async def _provider_blocks(self, bridge, cid: str, goal: str) -> tuple[list[dict], str]:
+        """主程序 provider 兜底：未配置主干服务地址时仍可产出动作块。"""
+
         import re
-        bridge = self._gui_bridge()
-        cid = str(data.get("conversation_id") or "")
-        if not cid:
-            raise ValueError("缺少 conversation_id")
         provider, model = ai_client._resolve_active_provider_model()
         if not provider or not model:
-            raise ValueError("未配置可用的 AI 提供商")
+            return [], "未配置可用的 AI 提供商或主干服务地址"
         phases = bridge.contracts.protocol["action_space"]["phases"]
         types = bridge.contracts.protocol["action_space"]["types"]
         instruction = ("只输出 JSON 对象，形如 {\"action_blocks\":[...]}；"
                        "每个动作含 phase/type/x/y/text/keys，取值必须来自给定集合："
                        f"phase={phases}，type={types}。不要输出其它文字。")
         messages = [{"role": "system", "content": instruction},
-                    {"role": "user", "content": str(data.get("goal") or data.get("text") or "")[:4000]}]
-        text, _thinking, _calls = await ai_client.chat(provider, model, messages,
-                                                       max_tokens_override=512)
+                    {"role": "user", "content": goal[:4000]}]
+        try:
+            text, _thinking, _calls = await ai_client.chat(provider, model, messages,
+                                                           max_tokens_override=512)
+        except Exception as exc:  # noqa: BLE001 - 服务不可用要给出可读原因
+            return [], "AI 提供商调用失败：" + str(exc)
         blocks: list[dict] = []
         try:
             m = re.search(r"\{[\s\S]*\}", text or "")
@@ -1396,7 +1402,41 @@ class OperationDispatcher:
         except (ValueError, TypeError, AttributeError):
             blocks = []
         bridge.push_model_blocks(cid, blocks)
-        return {"blocks": len(blocks), "degraded": not blocks}
+        return blocks, "" if blocks else "AI 提供商未返回合法动作块"
+
+    async def _gui_plan(self, conn: "Connection", data: dict) -> dict:
+        """主干产出真实动作块：优先已注入的服务主干，否则 provider 兜底。"""
+
+        bridge = self._gui_bridge()
+        cid = str(data.get("conversation_id") or "")
+        if not cid:
+            raise ValueError("缺少 conversation_id")
+        goal = str(data.get("goal") or data.get("text") or "")
+        bridge.sync(cid)
+        slots = (bridge.status(cid).get("slots") or [])
+        backbone = next((x for x in slots if x.get("slot") == "backbone"), {})
+        service_backbone = bool(backbone.get("service") and backbone.get("configured"))
+        reason = ""
+        if not service_backbone:
+            _blocks, reason = await self._provider_blocks(bridge, cid, goal)
+        # 阻塞式 HTTP 推理放到线程，避免卡住 WS 事件循环
+        out = await asyncio.to_thread(bridge.plan, cid, goal)
+        actions = out.get("actions") or []
+        return {"ok": True, "blocks": len(actions), "actions": actions,
+                "source": "service" if service_backbone else "provider",
+                "degraded": bool(out.get("degraded")),
+                "reason": reason if not actions and reason else out.get("reason", "")}
+
+    async def _gui_model(self, conn: "Connection", data: dict) -> dict:
+        """兼容旧前端：等价于 gui.plan。"""
+
+        return await self._gui_plan(conn, data)
+
+    def _gui_test(self, conn: "Connection", data: dict) -> dict:
+        bridge = get_gui_bridge()
+        if bridge is None:
+            return {"ok": False, "detail": "运行时桥未就绪"}
+        return bridge.test_service(str(data.get("slot") or ""))
 
     def _health(self, conn: "Connection", data: dict) -> dict:
         return {"ok": True, "tools": len(tool_loader.registry()),
@@ -1567,6 +1607,8 @@ class OperationDispatcher:
             "gui.model": self._gui_model,
             "gui.speak": self._gui_speak,
             "gui.services": self._gui_services,
+            "gui.plan": self._gui_plan,
+            "gui.test": self._gui_test,
             "health": self._health,
             "update.status": self._update_status,
             "update.result": self._update_result,

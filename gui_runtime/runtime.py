@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import uuid
 from collections.abc import Callable
@@ -42,12 +43,14 @@ class Runtime:
 
     def __init__(self, contracts: Contracts, *, profile: str = "mock",
                  base_dir: Path | None = None,
-                 emit: Callable[[dict], None] | None = None) -> None:
+                 emit: Callable[[dict], None] | None = None,
+                 model_stream: Callable[[dict], list] | None = None) -> None:
         self.contracts = contracts
         self.profile = profile
         self.emit = emit or (lambda e: None)
-        # 主程序可注入流式推理回调（复用 providers / ai_client，不绑定具体模型）
-        self.model_stream: Callable[[dict], list] | None = None
+        # 主程序可注入流式推理回调（复用 providers / ai_client，不绑定具体模型）；
+        # 必须在装配前设置，适配器构造时要读取它。
+        self.model_stream: Callable[[dict], list] | None = model_stream
         self.clock = Clock(contracts)
         self.board = Blackboard(contracts)
         self.gate = Gate(contracts)
@@ -101,6 +104,85 @@ class Runtime:
             raise ContractError("关键槽缺失，拒绝启动")
         self._emit({"event": "gui_event", "kind": "assembled", "profile": self.profile,
                     "slots": sorted(self.adapters), "degraded": list(self.degraded_marks)})
+
+    def _current_entry(self, slot: str) -> str:
+        ad = self.adapters.get(slot)
+        if ad is None:
+            return ""
+        return f"{type(ad).__module__}:{type(ad).__name__}"
+
+    def slot_report(self) -> list[dict]:
+        """给状态与设置页看的装配视图；不含任何组件名以外的配置值。"""
+
+        service_entries = {s["slot"]: s.get("service_adapter") for s in self.contracts.slots}
+        out = []
+        for slot, ad in sorted(self.adapters.items()):
+            out.append({"slot": slot, "status": ad.status,
+                        "entry": self._current_entry(slot),
+                        "service": self._current_entry(slot) == service_entries.get(slot),
+                        "configured": bool(service_entries.get(slot)) and service_configured(slot),
+                        "degraded_marks": list(ad.degraded_marks)})
+        return out
+
+    def refresh_services(self) -> dict:
+        """配置变更后重新对齐可注入槽；运行时中改地址也能立即生效。
+
+        只替换契约声明了 service_adapter 的槽，唯一闸与状态黑板不受影响。
+        """
+
+        if self.profile == "mock":
+            return {"changed": []}
+        changed: list[str] = []
+        for s in self.contracts.slots:
+            slot = s["slot"]
+            entry = s.get("service_adapter")
+            if not entry:
+                continue
+            configured = service_configured(slot)
+            default = (s.get("real_adapter") if self.profile == "real" and s.get("real_adapter")
+                       else s.get("adapter"))
+            want = entry if configured else default
+            if self._current_entry(slot) == want:
+                continue
+            candidate = self.contracts.manifest_for(slot, want)
+            if s.get("requires_continuous_stream") and \
+                    not (candidate.get("constraints") or {}).get("stream_support"):
+                raise ContractError(f"stream_support 不足的组件不得装配到连续流槽: {slot}")
+            self.adapters[slot] = load_adapter(want, slot, candidate,
+                                               s.get("status", "available"), {"runtime": self})
+            changed.append(slot)
+        if changed:
+            # 只重算装配态标记；degrade() 期间显式加的标记从各适配器取回
+            self.degraded_marks = [m for ad in self.adapters.values() for m in ad.degraded_marks]
+            self._emit({"event": "gui_event", "kind": "services_changed",
+                        "changed": changed, "degraded": list(self.degraded_marks)})
+        return {"changed": changed, "slots": self.slot_report()}
+
+    def generate_actions(self, goal: str = "") -> dict:
+        """主干产出动作块：唯一主干入口，结果仍须逐个过唯一闸。"""
+
+        self.refresh_services()
+        spec = self.contracts.protocol.get("action_space") or {}
+        phases = set(spec.get("phases") or [])
+        types = set(spec.get("types") or [])
+        out = self.adapters["backbone"].produce(
+            {"structured_tokens": self.board.control_view(), "goal": goal}) or {}
+        raw = out.get("action_blocks") or []
+        blocks = []
+        for item in raw if isinstance(raw, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("phase") not in phases or item.get("type") not in types:
+                continue
+            x, y = item.get("x"), item.get("y")
+            if isinstance(x, bool) or isinstance(y, bool) or \
+                    not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                continue
+            if not (math.isfinite(float(x)) and math.isfinite(float(y))):
+                continue
+            blocks.append({k: item.get(k) for k in ("phase", "type", "x", "y", "text", "keys")})
+        return {"action_blocks": blocks, "degraded": out.get("degraded", False),
+                "entry": self._current_entry("backbone")}
 
     def _emit(self, event: dict) -> None:
         self.emit(event)

@@ -157,11 +157,18 @@
     var v = el('guiVideo'); if (v) v.srcObject = null;
   }
 
+  function refreshConfig() {
+    return ws.call('config.get').then(function (cfg) {
+      window.guiModeConfig = cfg.gui_runtime || { enabled: false, profile: 'real' };
+      return window.guiModeConfig;
+    }).catch(function () { return window.guiModeConfig || { enabled: false, profile: 'real' }; });
+  }
+
   function open() {
     var cid = convId();
     if (!cid) { note('请先选择或新建一个对话', 'warn'); return; }
-    var cfg = window.guiModeConfig || { enabled: false, profile: 'real' };
-    if (!cfg.enabled) { note('实时桌面模式未启用，请到设置页开启', 'warn'); return; }
+    refreshConfig().then(function (cfg) {
+    if (!cfg.enabled) { note('实时桌面模式未启用，请到设置页「工具与限制 → 实时桌面模式」开启', 'warn'); return; }
     state.cid = cid;
     ws.call('gui.start', { conversation_id: cid, profile: cfg.profile,
                            goal: (el('guiGoal') && el('guiGoal').value) || '' })
@@ -173,7 +180,13 @@
         note('模式已启动：' + r.profile + '，槽位 ' + (r.slots || []).length + ' 个');
         (r.degraded_marks || []).forEach(function (m) { note('降级标记 ' + m, 'warn'); });
         if (cfg.profile === 'real') startCapture();
+        ws.call('gui.status', { conversation_id: cid }).then(function (st) {
+          var svc = (st.slots || []).filter(function (x) { return x.service && x.configured; });
+          note('服务槽已装配 ' + svc.length + '/' + (st.slots || []).length +
+               '（未配置者显式降级）', svc.length ? '' : 'warn');
+        }).catch(function () {});
       }).catch(function (e) { note('启动失败：' + e.message, 'err'); });
+    });
   }
 
   function close() {
@@ -195,22 +208,28 @@
   function runAction() {
     if (!state.active) { note('模式未启动', 'warn'); return; }
     var goal = (el('guiGoal') && el('guiGoal').value || '').trim();
-    // 共用主程序 provider 链路产出动作块，再逐个过运行时唯一闸；
-    // ts_ref 由服务端统一时钟分配，客户端不伪造时间。
-    ws.call('gui.model', { conversation_id: state.cid, goal: goal })
+    ws.call('gui.plan', { conversation_id: state.cid, goal: goal })
       .then(function (r) {
-        note('主干产出动作块：' + r.blocks + (r.degraded ? '（显式降级）' : ''));
-        if (!r.blocks) return;
-        return ws.call('gui.action', { conversation_id: state.cid,
-          action: { type: 'move', phase: 'begin', x: 500, y: 500 } })
-          .then(function () {
-            return ws.call('gui.action', { conversation_id: state.cid,
-              action: { type: 'move', phase: 'delta', x: 510, y: 510 } });
-          })
-          .then(function () {
-            return ws.call('gui.action', { conversation_id: state.cid,
-              action: { type: 'click', phase: 'ready', x: 510, y: 510 } });
+        var actions = r.actions || [];
+        note('主干产出动作块 ' + (r.blocks || 0) + ' 个（来源 ' + (r.source || '?') + '）' +
+             (r.degraded ? '（显式降级）' : ''));
+        if (!actions.length) {
+          note('没有可执行动作：' + (r.reason || '主干未产出动作块') +
+               '。可在设置页填主干服务地址或配置 AI 提供商', 'warn');
+          return;
+        }
+        // 逐个过运行时唯一闸；ts_ref 由服务端统一时钟分配，客户端不伪造时间
+        var chain = Promise.resolve();
+        actions.forEach(function (a) {
+          chain = chain.then(function () {
+            return ws.call('gui.action', { conversation_id: state.cid, action: a })
+              .then(function (out) {
+                note('动作 ' + a.phase + '/' + a.type + ' → ' +
+                     (out.decision || out.reason || '已提交'));
+              });
           });
+        });
+        return chain;
       })
       .catch(function (e) { note('动作失败：' + e.message, 'err'); });
   }
@@ -251,6 +270,8 @@
       }
     }
     else if (k === 'degraded') note('槽位降级 ' + ev.slot + '=' + ev.status, 'warn');
+    else if (k === 'service_error') note('服务调用失败 ' + (ev.slot || '') + '：' + (ev.detail || ''), 'err');
+    else if (k === 'services_changed') note('配置已生效，重新装配槽位：' + (ev.changed || []).join(', '));
     else if (k === 'preemption') {
       note('抢占四件事同时发生：' + ev.all_four, 'warn');
       endHighlight('已中断 · 用户抢占', 'done');
@@ -301,10 +322,8 @@
     var panel = el('guiPanel');
     if (panel) panel.addEventListener('mousemove', function () { if (state.active) barge('acoustic'); });
     ws.on('gui_event', onGuiEvent);
-    ws.on('config.changed', function () { /* 配置由设置页刷新后重载生效 */ });
-    ws.call('config.get').then(function (cfg) {
-      window.guiModeConfig = cfg.gui_runtime || { enabled: false, profile: 'real' };
-    }).catch(function () {});
+    ws.on('config.changed', function () { refreshConfig(); });
+    refreshConfig();
     initOverlay();
     initDraggable();
   }
